@@ -20,7 +20,7 @@ function pulls(plan) { return Object.fromEntries(plan.pulls.map(p => [p.id, p.pi
 
 // A small DOM adapter runs the actual inline UI, listeners, storage and reload path.
 // It deliberately has no copy of the application math or state transitions.
-function app(storage = new Map()) {
+function app(storage = new Map(), options = {}) {
   const elements = new Map();
   const document = { activeElement: null };
   class Element {
@@ -66,12 +66,15 @@ function app(storage = new Map()) {
   document.getElementById = id => elements.get(id);
   document.createElement = tag => new Element(tag);
   const windowListeners = {};
-  const context = vm.createContext({ addEventListener: (type, handler) => { windowListeners[type] = handler; }, document, HTMLInputElement: Element, supportsBigInt: true,
+  const session = options.session ?? new Map();
+  const context = vm.createContext({ navigator: { locks: options.locks },
+    sessionStorage: { getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value), removeItem: key => session.delete(key) },
+    addEventListener: (type, handler) => { windowListeners[type] = handler; }, document, HTMLInputElement: Element, supportsBigInt: true,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(script('model'), context);
   vm.runInContext(script('ui'), context);
-  return { storage, storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
+  return { storage, session, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
       elements.get(id).focus();
@@ -393,4 +396,149 @@ test('stale storage payloads cannot roll back a newer local save, and unrelated 
   ui.storageEvent({ key: 'unrelated' });
   assert.equal(ui.get('total').textContent, '$41.00');
   assert.equal(ui.get('storage-conflict').hidden, true);
+});
+
+function lockQueue() {
+  const queue = [];
+  return { queue, request(name, callback) {
+    return new Promise((resolve, reject) => queue.push(() => {
+      try { resolve(callback()); } catch (error) { reject(error); }
+    }));
+  }, drain() { while (queue.length) queue.shift()(); } };
+}
+test('deterministic no-lock race detects two writes of the same next revision', () => {
+  const storage = new Map(); const a = app(storage); const b = app(storage);
+  const get = storage.get.bind(storage); let interleave = true;
+  storage.get = key => {
+    const value = get(key);
+    if (key === 'register-counter:state' && interleave) {
+      interleave = false; b.enter('b1-count', '1');
+    }
+    return value;
+  };
+  a.enter('b20-count', '2');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 1); // Both read revision 0 before either write.
+  b.storageEvent({ key: 'register-counter:state', newValue: JSON.stringify(saved) });
+  assert.equal(b.get('storage-conflict').hidden, false);
+  assert.equal(b.get('total').textContent, '$1.00');
+});
+test('cross-tab lock serializes compare and write; latest queued edit wins locally', () => {
+  const storage = new Map(); const locks = lockQueue();
+  const a = app(storage, { locks }); const b = app(storage, { locks });
+  a.enter('b20-count', '1'); a.enter('b20-count', '2'); b.enter('b1-count', '1');
+  assert.equal(storage.size, 0);
+  locks.drain();
+  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b20.count, '2');
+  assert.equal(b.get('storage-conflict').hidden, false);
+  b.get('keep-mine').fire('click'); locks.drain();
+  assert.equal(JSON.parse(storage.get('register-counter:state')).revision, 2);
+  assert.equal(app(storage).get('total').textContent, '$1.00');
+});
+test('load theirs cancels queued autosaves and queued keep mine', () => {
+  for (const force of [false, true]) {
+    const storage = new Map(); const locks = lockQueue();
+    const a = app(storage, { locks }); const b = app(storage, { locks });
+    a.enter('b20-count', '2'); locks.drain();
+    b.enter('b1-count', '1');
+    if (force) b.get('keep-mine').fire('click');
+    b.get('load-theirs').fire('click'); locks.drain();
+    assert.equal(app(storage).get('total').textContent, '$40.00');
+    assert.equal(b.get('total').textContent, '$40.00');
+  }
+});
+test('pending locked save survives reload, and dirty navigation requests browser warning', () => {
+  const storage = new Map(); const locks = lockQueue(); const a = app(storage, { locks });
+  a.enter('b20-count', '2');
+  const event = { preventDefault() { this.prevented = true; } }; a.event('beforeunload', event);
+  assert.equal(event.prevented, true);
+  const restored = app(storage, { locks, session: a.session });
+  assert.equal(restored.get('total').textContent, '$40.00');
+  locks.drain(); assert.equal(app(storage).get('total').textContent, '$40.00');
+});
+test('no-lock recovery preserves a colliding saved draft even before storage event delivery', () => {
+  const storage = new Map(); const a = app(storage); const b = app(storage);
+  const get = storage.get.bind(storage); let interleave = true;
+  storage.get = key => {
+    const value = get(key);
+    if (key === 'register-counter:state' && interleave) { interleave = false; b.enter('b1-count', '1'); }
+    return value;
+  };
+  a.enter('b20-count', '2');
+  const restored = app(storage, { session: b.session });
+  assert.equal(restored.get('total').textContent, '$1.00');
+  assert.equal(restored.get('storage-conflict').hidden, false);
+  restored.get('load-theirs').fire('click');
+  assert.equal(restored.get('total').textContent, '$40.00');
+});
+
+test('a later edit cancels queued force permission and must resolve a fresh conflict', () => {
+  const storage = new Map(); const locks = lockQueue();
+  const a = app(storage, { locks }); const b = app(storage, { locks });
+  a.enter('b20-count', '2'); locks.drain();
+  b.enter('b1-count', '1'); locks.drain();
+  b.get('keep-mine').fire('click'); b.enter('b1-count', '2'); locks.drain();
+  assert.equal(app(storage).get('total').textContent, '$40.00');
+  assert.equal(b.get('storage-conflict').hidden, false);
+});
+test('rejected locks use detected fallback; session storage failure keeps one-tab saves usable', async () => {
+  const session = new Map(); session.set = () => { throw new Error('denied'); };
+  const ui = app(new Map(), { session, locks: { request: () => Promise.reject(Object.assign(new Error('unavailable'), { name: 'NotSupportedError' })) } });
+  ui.enter('b20-count', '2'); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(app(ui.storage).get('total').textContent, '$40.00');
+  assert.equal(ui.get('sync-notice').hidden, false);
+});
+test('same-revision collision followed by another save still preserves losing draft', () => {
+  const storage = new Map(); const a = app(storage); const b = app(storage);
+  const get = storage.get.bind(storage); let interleave = true; let competing;
+  storage.get = key => {
+    const value = get(key);
+    if (key === 'register-counter:state' && interleave) {
+      interleave = false; b.enter('b1-count', '1'); competing = get(key);
+    }
+    return value;
+  };
+  a.enter('b20-count', '2'); const firstWinner = storage.get('register-counter:state');
+  a.enter('b5-count', '1');
+  b.storageEvent({ key: 'register-counter:state', newValue: firstWinner });
+  assert.equal(b.get('total').textContent, '$1.00');
+  assert.equal(b.get('storage-conflict').hidden, false);
+  a.storageEvent({ key: 'register-counter:state', newValue: competing });
+  assert.equal(a.get('storage-conflict').hidden, true);
+});
+
+test('aborted or failed lock requests preserve the pending draft instead of writing unlocked', async () => {
+  for (const name of ['AbortError', 'InvalidStateError', 'Error']) {
+    const ui = app(new Map(), { locks: { request: () => Promise.reject(Object.assign(new Error('lock failed'), { name })) } });
+    ui.enter('b20-count', '2'); await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.storage.size, 0);
+    assert.equal(JSON.parse(ui.session.get('register-counter:state:draft')).pending, true);
+    assert.equal(ui.get('storage-notice').hidden, false);
+  }
+});
+
+test('no-lock writes without session recovery warn before navigation even before collision event', () => {
+  const session = new Map(); session.set = () => { throw new Error('session denied'); };
+  const ui = app(new Map(), { session }); ui.enter('b20-count', '2');
+  assert.equal(app(ui.storage).get('total').textContent, '$40.00');
+  assert.match(ui.get('sync-notice').textContent, /cannot lock saves.*recover drafts/);
+  const event = { preventDefault() { this.prevented = true; } }; ui.event('beforeunload', event);
+  assert.equal(event.prevented, true);
+});
+
+test('fallback reload retains ancestry for a delayed collision event after further saves', () => {
+  const storage = new Map(); const a = app(storage); const b = app(storage);
+  const get = storage.get.bind(storage); let interleave = true; let restored;
+  storage.get = key => {
+    const value = get(key);
+    if (key === 'register-counter:state' && interleave) {
+      interleave = false; b.enter('b1-count', '1'); restored = app(storage, { session: b.session });
+    }
+    return value;
+  };
+  a.enter('b20-count', '2'); const collision = storage.get('register-counter:state');
+  a.enter('b5-count', '1');
+  restored.storageEvent({ key: 'register-counter:state', newValue: collision });
+  assert.equal(restored.get('storage-conflict').hidden, false);
+  assert.equal(restored.get('total').textContent, '$1.00');
 });

@@ -107,6 +107,7 @@
       <button type="button" id="load-theirs">Load theirs</button>
       <button type="button" id="keep-mine">Keep mine</button>
     </div>
+    <p class="hint" id="sync-notice" hidden>Cross-tab locking is unavailable. Keep this tab open if a conflict appears; reload recovery also needs session storage.</p>
     <p class="hint" id="storage-notice" hidden>Autosave is unavailable in this browser. Don't close this tab until you're done.</p>
     <p class="hint" id="instructions">Type a count or an amount on any row. Rolls add to the row. If you typed an amount, it stays fixed when you change rolls, and the loose count adjusts. You can type sums like 40+40+12 in any count. Enter moves down the column. Left and right arrows step through rolls, then loose coins, then on to the next denomination.</p>
     <div class="tables" id="tables"></div>
@@ -483,6 +484,34 @@
     let copyTimer;
 
     let loadedRevision = 0;
+    let loadedWriteId;
+    let lastOwnWrite;
+    let saveTicket = 0;
+    let resumeDraft = false;
+    let unprotectedWrite = false;
+    let lockManager;
+    try { lockManager = globalThis.navigator?.locks; } catch { /* Use conflict detection. */ }
+    if (typeof lockManager?.request !== 'function') lockManager = null;
+    byId('sync-notice').hidden = !!lockManager;
+    const draftKey = `${stateKey}:draft`;
+    const identity = saved => saved.writeId ?? JSON.stringify([saved.revision, saved.count, saved.floatText, saved.expectedPlusFloat]);
+    const currentState = () => ({ count, floatText, expectedPlusFloat });
+    function clearDraft() {
+      try { sessionStorage.removeItem(draftKey); } catch { /* Shared storage may still work. */ }
+    }
+    function storeDraft(snapshot, pending) {
+      try {
+        sessionStorage.setItem(draftKey, JSON.stringify({ snapshot, pending,
+          baseRevision: loadedRevision, baseWriteId: loadedWriteId }));
+        return true;
+      } catch {
+        if (!lockManager) {
+          byId('sync-notice').textContent = 'This browser cannot lock saves across tabs or recover drafts after reload. Use one tab and keep it open until you are done.';
+          byId('sync-notice').hidden = false;
+        }
+        return false;
+      }
+    }
     let dirty = false;
     let applying = false;
 
@@ -510,6 +539,8 @@
       floatText = saved.floatText;
       expectedPlusFloat = saved.expectedPlusFloat;
       loadedRevision = saved.revision;
+      loadedWriteId = identity(saved);
+      lastOwnWrite = null;
       dirty = false;
       byId('storage-conflict').hidden = true;
     }
@@ -519,6 +550,9 @@
     }
 
     function loadSnapshot(saved) {
+      ++saveTicket; // Invalidate queued autosaves, including an explicit Keep mine.
+      clearDraft();
+      unprotectedWrite = false;
       applying = true;
       try {
         // Blur may collapse a sum; suppress its save while replacing the state.
@@ -530,19 +564,49 @@
       } finally { applying = false; }
     }
 
-    function save(force = false) {
-      dirty = true;
+    // A pending draft is tab-local, so reload cannot silently discard a save
+    // waiting for the origin's lock. Without locks retain the last write too:
+    // another process may replace it before its storage event reaches this tab.
+    try {
+      const draft = JSON.parse(sessionStorage.getItem(draftKey));
+      if (draft?.snapshot && !draft.pending && identity(draft.snapshot) === loadedWriteId) {
+        lastOwnWrite = draft.snapshot;
+      }
+      if (draft?.snapshot && typeof draft.snapshot.floatText === 'string' &&
+          typeof draft.snapshot.expectedPlusFloat === 'boolean' &&
+          (!draft.pending || (Number.isSafeInteger(draft.baseRevision) && typeof draft.baseWriteId === 'string')) &&
+          (draft.pending || identity(draft.snapshot) !== loadedWriteId)) {
+        const changed = draft.pending ? draft.baseWriteId !== loadedWriteId : true;
+        count = normalizeCount(draft.snapshot.count);
+        floatText = draft.snapshot.floatText;
+        expectedPlusFloat = draft.snapshot.expectedPlusFloat;
+        loadedRevision = draft.pending ? draft.baseRevision : draft.snapshot.revision;
+        loadedWriteId = draft.pending ? draft.baseWriteId : identity(draft.snapshot);
+        dirty = true;
+        byId('storage-conflict').hidden = !changed;
+        resumeDraft = !changed;
+      }
+    } catch { /* No tab-local recovery available. */ }
+
+    function writeSnapshot(force, ticket) {
+      if (ticket !== saveTicket) return;
       try {
         const saved = readSnapshot();
-        if (!force && revisionAction(loadedRevision, saved.revision, dirty) === 'conflict') {
+        if (!force && (revisionAction(loadedRevision, saved.revision, dirty) === 'conflict' || identity(saved) !== loadedWriteId)) {
           byId('storage-conflict').hidden = false;
           return;
         }
         const revision = saved.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Revision limit');
-        localStorage.setItem(stateKey, JSON.stringify({ v: 1, revision, count, floatText, expectedPlusFloat }));
+        const writeId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+        const snapshot = { v: 1, revision, writeId, parentWriteId: identity(saved), ...currentState() };
+        localStorage.setItem(stateKey, JSON.stringify(snapshot));
         loadedRevision = revision;
+        loadedWriteId = writeId;
+        lastOwnWrite = snapshot;
         dirty = false;
+        if (lockManager) { clearDraft(); unprotectedWrite = false; }
+        else unprotectedWrite = !storeDraft(snapshot, false);
         byId('storage-conflict').hidden = true;
         byId('storage-notice').hidden = true;
       } catch {
@@ -550,13 +614,54 @@
       }
     }
 
+    function save(force = false) {
+      dirty = true;
+      const ticket = ++saveTicket;
+      storeDraft(currentState(), true);
+      if (!lockManager) return writeSnapshot(force, ticket);
+      const fallback = error => {
+        if (ticket !== saveTicket) return;
+        // Aborted/unloading documents must never retry a queued write unlocked.
+        if (!['SecurityError', 'NotSupportedError'].includes(error?.name)) {
+          byId('storage-notice').hidden = false;
+          return;
+        }
+        lockManager = null;
+        byId('sync-notice').hidden = false;
+        writeSnapshot(force, ticket);
+      };
+      try {
+        // The read/compare/write all run inside the same origin-wide lock.
+        // Superseded requests do nothing; callbacks always use the latest draft.
+        lockManager.request(stateKey, () => writeSnapshot(force, ticket)).catch(fallback);
+      } catch (error) { fallback(error); }
+    }
+
+    addEventListener('beforeunload', event => {
+      if (!dirty && !unprotectedWrite) return;
+      event.preventDefault();
+      event.returnValue = '';
+    });
+
     addEventListener('storage', event => {
       if (event.key !== null && event.key !== stateKey && ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
       try {
         if (event.storageArea && event.storageArea !== localStorage) return;
         // Read current storage rather than a potentially delayed event payload.
         const saved = readSnapshot();
-        const action = revisionAction(loadedRevision, saved.revision, dirty);
+        let incoming;
+        try { incoming = JSON.parse(event.newValue); } catch { /* Cleared or legacy key. */ }
+        const sibling = candidate => candidate && lastOwnWrite && candidate.revision === lastOwnWrite.revision &&
+          candidate.parentWriteId === lastOwnWrite.parentWriteId && identity(candidate) !== identity(lastOwnWrite);
+        // Equal numeric revisions can be competing writes in the no-lock path.
+        // Keep the losing tab's draft instead of quietly replacing it with the winner.
+        const collision = identity(saved) !== loadedWriteId &&
+          (saved.revision === loadedRevision || sibling(saved) || sibling(incoming));
+        if (collision) {
+          dirty = true;
+          storeDraft(currentState(), true);
+        }
+        const action = collision ? 'conflict' : revisionAction(loadedRevision, saved.revision, dirty);
         if (action === 'conflict') byId('storage-conflict').hidden = false;
         else if (action === 'sync') loadSnapshot(saved);
       } catch { byId('storage-notice').hidden = false; }
@@ -1016,6 +1121,7 @@
     render();
     byId('counter').hidden = false;
     byId('unsupported').hidden = true;
+    if (resumeDraft) save();
   }
 </script>
 </body>
