@@ -96,6 +96,16 @@ test('impossible pull keeps greedy result and correct remainder', () => {
   assert.deepEqual(pulls(p), { c25: 1n });
   assert.equal(p.depositCents, 30n); assert.equal(p.pulledCents, 25n); assert.equal(p.remainderCents, 5n);
 });
+test('impossible exact pull maximizes the deposit instead of retaining a greedy dead end', () => {
+  const p = plan({ c25: 1, c10: 3 }, '.24');
+  assert.deepEqual(pulls(p), { c10: 3n });
+  assert.equal(p.depositCents, 31n); assert.equal(p.pulledCents, 30n); assert.equal(p.remainderCents, 1n);
+});
+test('greedy optimum stays unchanged when another pull ties it', () => {
+  const p = plan({ b50: 2, b20: 5 }, '99');
+  assert.deepEqual(pulls(p), { b50: 2n });
+  assert.equal(p.depositCents, 10100n); assert.equal(p.pulledCents, 10000n); assert.equal(p.remainderCents, 100n);
+});
 test('below float leaves everything', () => {
   const p = plan({ b20: 1 }, '50');
   assert.equal(p.depositCents, 0n); assert.equal(p.leaveCents, 2000n); assert.equal(p.belowFloatCents, 3000n);
@@ -150,7 +160,27 @@ test('phone stepper cannot discard invalid amount; correction and clearing still
   ui.enter('c5-amount', '.07'); ui.enter('c5-amount', ''); ui.step('c5-count');
   assert.equal(ui.get('total').textContent, '$2.05');
   ui.enter('c5-amount', '.07'); ui.enter('c5-count', '4');
+  assert.equal(ui.get('total').textContent, '$2.00');
+  assert.equal(ui.get('c5-amount').attributes['aria-invalid'], 'true');
+});
+test('typing Loose preserves invalid Amount until correction or intentional clearing', () => {
+  const ui = app(); ui.enter('b1-count', '2'); ui.enter('c5-amount', '.07');
+  ui.enter('c5-count', '1');
+  assert.equal(ui.get('c5-amount').value, '.07');
+  assert.equal(ui.get('c5-amount').attributes['aria-invalid'], 'true');
+  assert.equal(ui.get('total').textContent, '$2.00');
+  assert.equal(ui.get('deposit-plan').hidden, true);
+  ui.step('c5-count'); assert.equal(ui.get('total').textContent, '$2.00');
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('c5-amount').attributes['aria-invalid'], 'true');
+  assert.equal(reloaded.get('total').textContent, '$2.00');
+  ui.enter('c5-amount', '.10'); ui.enter('c5-count', '3');
+  assert.equal(ui.get('total').textContent, '$2.15');
+  assert.equal(ui.get('c5-amount').attributes['aria-invalid'], undefined);
+  ui.enter('c5-amount', '.07'); ui.enter('c5-count', '1');
+  ui.enter('c5-amount', ''); ui.enter('c5-count', '4');
   assert.equal(ui.get('total').textContent, '$2.20');
+  assert.equal(ui.get('c5-amount').attributes['aria-invalid'], undefined);
 });
 test('UI rolls sync, invalid rolls block, and POS checkbox persists', () => {
   let ui = app(); ui.enter('c5-rolls', '1'); ui.enter('c5-amount', '3.00'); ui.enter('c5-rolls', '0');
@@ -186,7 +216,8 @@ test('bounded search agrees with exhaustive reachable sums across coin and $100 
       const unit = ids[0] === 'c5' ? 5n : 1000n;
       for (let target = 0n; target <= result.totalCents; target += unit) {
         const p = M.planDeposit(result.rows, result.totalCents, result.totalCents - target);
-        assert.equal(p.remainderCents === 0n, reachable.has(target), `${JSON.stringify(entries)} target ${target}`);
+        const optimum = [...reachable].filter(sum => sum <= target).reduce((best, sum) => sum > best ? sum : best, 0n);
+        assert.equal(p.pulledCents, optimum, `${JSON.stringify(entries)} target ${target}`);
         checkPull(p, result.rows);
       }
     }
@@ -209,7 +240,9 @@ test('mixed denominations agree with independent bounded subset oracle', () => {
     for (let query = 0; query < 10; query++) {
       const target = random(reachable.length);
       const p = M.planDeposit(result.rows, result.totalCents, result.totalCents - BigInt(target));
-      assert.equal(p.remainderCents === 0n, Boolean(reachable[target]), `trial ${trial}, target ${target}`);
+      let optimum = target;
+      while (!reachable[optimum]) optimum--;
+      assert.equal(p.pulledCents, BigInt(optimum), `trial ${trial}, target ${target}`);
       checkPull(p, result.rows);
     }
   }
@@ -220,6 +253,10 @@ test('fallback preserves BigInt counts above Number precision', () => {
   const p = M.planDeposit(result.rows, result.totalCents, 25n);
   assert.equal(p.remainderCents, 0n); assert.deepEqual(pulls(p), { b100: huge, c10: 3n });
   checkPull(p, result.rows);
+  const impossible = M.planDeposit(result.rows, result.totalCents, 24n);
+  assert.equal(impossible.remainderCents, 1n);
+  assert.deepEqual(pulls(impossible), { b100: huge, c10: 3n });
+  checkPull(impossible, result.rows);
 });
 test('large-count impossible search is bounded by denominations, not cash total', { timeout: 10000 }, () => {
   const entries = Object.fromEntries(M.DENOMS.map(d => [d.id, d.id === 'c1' ? 0n : 999999999999999999999999n]));

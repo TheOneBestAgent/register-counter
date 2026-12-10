@@ -274,7 +274,7 @@
       };
     }
 
-    function exactPull(rows, target) {
+    function bestPull(rows, target, minimum) {
       // Every denomination divides $100. A pick is r pieces (worth < $100)
       // plus k-piece $100 blocks. For a fixed r, any number of blocks from
       // zero through floor((available-r)/k) is possible. Track the maximum
@@ -327,28 +327,40 @@
         dp = next;
         history.push(picks);
       }
-      for (let sum = Number(target % block); sum < dp.length; sum += Number(block)) {
-        const neededBlocks = (target - BigInt(sum)) / block;
-        if (dp[sum] === null || dp[sum] < neededBlocks) continue;
-        const residues = new Array(largestFirst.length);
-        let remaining = sum;
-        for (let i = largestFirst.length - 1; i >= 0; i--) {
-          residues[i] = BigInt(history[i][remaining]);
-          remaining -= Number(residues[i] * largestFirst[i].cents);
-        }
-        let blocksLeft = neededBlocks;
-        const pulls = [];
-        for (const [i, { id, cents }] of largestFirst.entries()) {
-          const k = block / cents;
-          const capacity = (rows[id].pieces - residues[i]) / k;
-          const used = capacity < blocksLeft ? capacity : blocksLeft;
-          const pieces = residues[i] + used * k;
-          if (pieces) pulls.push({ id, pieces, cents: pieces * cents });
-          blocksLeft -= used;
-        }
-        return pulls;
+      // For every residue sum, take as many feasible blocks as fit under the
+      // target. Only replace greedy when strictly better, preserving its ties.
+      let bestCents = minimum;
+      let bestSum = -1;
+      let bestBlocks = 0n;
+      for (let sum = 0; sum < dp.length; sum++) {
+        if (dp[sum] === null) continue;
+        const room = (target - BigInt(sum)) / block;
+        const blocks = dp[sum] < room ? dp[sum] : room;
+        const cents = BigInt(sum) + blocks * block;
+        if (cents <= bestCents) continue;
+        bestCents = cents;
+        bestSum = sum;
+        bestBlocks = blocks;
+        if (cents === target) break;
       }
-      return null;
+      if (bestSum < 0) return null;
+      const residues = new Array(largestFirst.length);
+      let remaining = bestSum;
+      for (let i = largestFirst.length - 1; i >= 0; i--) {
+        residues[i] = BigInt(history[i][remaining]);
+        remaining -= Number(residues[i] * largestFirst[i].cents);
+      }
+      let blocksLeft = bestBlocks;
+      const pulls = [];
+      for (const [i, { id, cents }] of largestFirst.entries()) {
+        const k = block / cents;
+        const capacity = (rows[id].pieces - residues[i]) / k;
+        const used = capacity < blocksLeft ? capacity : blocksLeft;
+        const pieces = residues[i] + used * k;
+        if (pieces) pulls.push({ id, pieces, cents: pieces * cents });
+        blocksLeft -= used;
+      }
+      return { pulls, pulledCents: bestCents };
     }
 
     function planDeposit(rows, totalCents, floatCents) {
@@ -368,10 +380,10 @@
         remainderCents -= pulled;
       }
       if (remainderCents) {
-        const exact = exactPull(rows, depositCents);
-        if (exact) {
-          pulls = exact;
-          remainderCents = 0n;
+        const best = bestPull(rows, depositCents, depositCents - remainderCents);
+        if (best) {
+          pulls = best.pulls;
+          remainderCents = depositCents - best.pulledCents;
         }
       }
       return { leaveCents, depositCents, belowFloatCents, pulls, pulledCents: depositCents - remainderCents, remainderCents };
@@ -709,8 +721,11 @@
           input.addEventListener('input', () => {
             dismissUndo();
             const row = count.rows[id];
+            // Loose typing cannot silently replace an invalid Amount entry.
+            // Keep Amount authoritative until it is corrected or cleared.
+            const preserveAmount = name === 'count' && row.anchor === 'amount' && !result.rows[id].ok;
             row[name] = input.value;
-            if (name !== 'rolls') row.anchor = name;
+            if (name !== 'rolls' && !preserveAmount) row.anchor = name;
             update();
           });
           input.addEventListener('keydown', event => navigate(event, index, name));
@@ -799,7 +814,7 @@
       const state = count.rows[denom.id];
       const row = result.rows[denom.id];
       // A derived Loose field must not replace an invalid Amount entry.
-      // Editing or clearing Amount (or explicitly typing Loose) remains available.
+      // Editing or clearing Amount remains available.
       if (name === 'count' && state.anchor === 'amount' && !row.ok) return;
       const parsed = parseCount(state[name]).value ?? 0n;
       const base = name === 'rolls' || !row.ok ? parsed : row.loose;
