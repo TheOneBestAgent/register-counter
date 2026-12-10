@@ -1,0 +1,5 @@
+{
+  "todos": ".kanso/todos",
+  "prefix": "REG",
+  "project": "Register Counter"
+}
