@@ -10,7 +10,6 @@ links: []
 created: 2026-12-10T21:48:22.000Z
 updated: 2026-12-10T22:00:47Z
 completed: 2026-12-10T22:00:47Z
-completed:
 ---
 
 Tests outside index.html (e.g. tests/), run with plain `node --test`, no npm install (e.g. run the inline cash-math script in node:vm).

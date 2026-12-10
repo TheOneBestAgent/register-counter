@@ -10,7 +10,6 @@ links: []
 created: 2026-12-10T21:48:22.000Z
 updated: 2026-12-10T22:00:47Z
 completed: 2026-12-10T22:00:47Z
-completed:
 ---
 
 Bug at index.html:283: the planner misses exact pulls and reports a false shortfall.
