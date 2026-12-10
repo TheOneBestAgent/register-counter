@@ -22,13 +22,16 @@ function pulls(plan) { return Object.fromEntries(plan.pulls.map(p => [p.id, p.pi
 // It deliberately has no copy of the application math or state transitions.
 function app(storage = new Map(), options = {}) {
   const elements = new Map();
-  const document = { activeElement: null, addEventListener() {} };
+  const documentListeners = {};
+  const document = { activeElement: null,
+    addEventListener(type, handler) { (documentListeners[type] ??= []).push(handler); } };
+  const documentEvent = (type, event) => { for (const handler of documentListeners[type] ?? []) handler(event); };
   class Element {
     constructor(tag = 'div') {
       this.tagName = tag; this.children = []; this.value = ''; this.hidden = false;
       this.dataset = {}; this.attributes = {}; this.listeners = {}; this.textContent = '';
       const classes = new Set();
-      this.classList = { add: x => classes.add(x), remove: x => classes.delete(x),
+      this.classList = { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x),
         toggle: (x, yes) => yes ? classes.add(x) : classes.delete(x) };
     }
     set id(value) { this._id = value; elements.set(value, this); }
@@ -53,9 +56,11 @@ function app(storage = new Map(), options = {}) {
       const previous = document.activeElement;
       if (previous === this) return;
       document.activeElement = this;
-      previous?.fire('blur'); this.fire('focus');
+      previous?.fire('blur', { relatedTarget: this });
+      if (previous) documentEvent('focusout', { target: previous, relatedTarget: this });
+      this.fire('focus'); documentEvent('focusin', { target: this });
     }
-    blur() { document.activeElement = null; this.fire('blur'); }
+    blur() { document.activeElement = null; this.fire('blur'); documentEvent('focusout', { target: this, relatedTarget: null }); }
     select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
     closest(selector) { return this.tagName === 'button' && selector.startsWith('button') ? this : null; }
     contains(element) { return element === this || this.children.some(child => child.contains(element)); }
@@ -64,6 +69,7 @@ function app(storage = new Map(), options = {}) {
     const start = html.lastIndexOf('<', match.index);
     const tag = html.slice(start + 1).match(/^\w+/)?.[0];
     const element = new Element(tag); element.id = match[1];
+    element.hidden = /\bhidden\b/.test(html.slice(start, html.indexOf('>', start)));
   }
   elements.get('pulls').tBodies = [new Element('tbody')];
   document.body = new Element('body');
@@ -79,7 +85,7 @@ function app(storage = new Map(), options = {}) {
     matchMedia: () => ({ matches: true }), setTimeout: (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; }, clearTimeout: id => timers.delete(id) });
   vm.runInContext(script('model'), context);
   vm.runInContext(script('ui'), context);
-  return { storage, session, active: () => document.activeElement,
+  return { storage, session, active: () => document.activeElement, stepping: () => document.body.classList.contains('stepping'),
     advance(ms) { for (const [id, timer] of [...timers]) { if (!timers.has(id)) continue; if (timer.delay <= ms) { timers.delete(id); timer.fn(); } else timer.delay -= ms; } }, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
@@ -644,4 +650,93 @@ test('DAR-13 one debounced polite announcement includes comparison and first row
   assert.match(ui.get('announce').textContent, /Total \$10.00.*Short \$2.00 vs \$12.00 expected/);
   ui.enter('c25-rolls', '4x'); ui.advance(800);
   assert.match(ui.get('announce').textContent, /Excludes 1 invalid row.*25¢ rolls/);
+});
+
+test('review 1: touch Undo restores focused calculated Loose, rolls, amount and confirmation', () => {
+  const ui = app(); ui.enter('c5-rolls', '1'); ui.enter('c5-amount', '30.10');
+  ui.get('tables').fire('click', { target: ui.get('confirm-c5') });
+  ui.get('c5-count').focus();
+  const before = ['rolls', 'count', 'amount'].map(name => {
+    const input = ui.get(`c5-${name}`);
+    return [input.value, input.classList.contains('derived'), input.attributes['aria-label']];
+  });
+  ui.get('stepper').fire('click', { target: ui.get('stepper-clear') });
+  ui.enter('b1-count', '3'); ui.get('c5-count').focus();
+  ui.get('undo').fire('click');
+  assert.deepEqual(['rolls', 'count', 'amount'].map(name => {
+    const input = ui.get(`c5-${name}`);
+    return [input.value, input.classList.contains('derived'), input.attributes['aria-label']];
+  }), before);
+  assert.equal(ui.get('banner-flagged').hidden, true);
+  assert.equal(ui.get('b1-count').value, '3');
+  assert.equal(app(ui.storage).get('c5-count').value, '562');
+});
+
+test('review 2: held Escape cannot replace Undo even after another entry', () => {
+  const ui = app(); ui.enter('b20-count', '2');
+  ui.get('b20-count').fire('keydown', { key: 'Escape' });
+  ui.enter('b20-count', '1');
+  ui.get('b20-count').fire('keydown', { key: 'Escape', repeat: true });
+  assert.equal(ui.get('b20-count').value, '1');
+  ui.get('undo').fire('click'); assert.equal(ui.get('b20-count').value, '2');
+});
+
+test('review 2: clearing empty rows creates no Undo and preserves an existing snapshot', () => {
+  const ui = app(); ui.get('c1-count').focus();
+  ui.get('c1-count').fire('keydown', { key: 'Escape' });
+  assert.equal(ui.get('toast').hidden, true);
+  ui.enter('b20-count', '2'); ui.get('b20-count').fire('keydown', { key: 'Escape' });
+  ui.get('b20-count').fire('keydown', { key: 'Escape', repeat: true });
+  ui.get('c1-count').focus();
+  ui.get('stepper').fire('click', { target: ui.get('stepper-clear') });
+  ui.get('undo').fire('click'); assert.equal(ui.get('b20-count').value, '2');
+});
+
+test('review 3: unrelated clean sync preserves row Undo and its original expiry', () => {
+  const a = app(); a.enter('b20-count', '2');
+  a.get('b20-count').fire('keydown', { key: 'Escape' });
+  a.advance(9000);
+  const b = app(a.storage); b.enter('b5-count', '1'); a.storageEvent();
+  assert.equal(a.get('toast').hidden, false); assert.equal(a.get('undo').hidden, false);
+  a.get('undo').fire('click');
+  assert.equal(a.get('b20-count').value, '2'); assert.equal(a.get('b5-count').value, '1');
+  assert.equal(app(a.storage).get('total').textContent, '$45.00');
+  a.get('b20-count').fire('keydown', { key: 'Escape' }); a.advance(9000);
+  b.storageEvent(); b.enter('b1-count', '1'); a.storageEvent(); a.advance(1000);
+  assert.equal(a.get('toast').hidden, true);
+});
+
+for (const kind of ['same row', 'New count']) {
+  test(`review 3: ${kind} remote sync drops Undo with an actionless notice`, () => {
+    const a = app(); a.enter('b20-count', '2');
+    if (kind === 'New count') a.get('new-count').fire('click');
+    else a.get('b20-count').fire('keydown', { key: 'Escape' });
+    const b = app(a.storage); b.enter(kind === 'same row' ? 'b20-count' : 'b5-count', '1');
+    a.storageEvent();
+    assert.equal(a.get('toast').hidden, false); assert.equal(a.get('undo').hidden, true);
+    assert.match(a.get('toast-text').textContent, /Undo.*another tab/i);
+    a.get('undo').fire('click');
+    assert.equal(a.get('b20-count').value, kind === 'same row' ? '1' : '');
+    a.advance(4000); assert.equal(a.get('toast').hidden, true);
+  });
+}
+
+test('review 4: both compact issue markers are available and use the row focus jumps', () => {
+  const ui = app(); ui.enter('c1-count', '9999'); ui.enter('expected', '99.99');
+  ui.enter('c25-rolls', '4x');
+  assert.equal(ui.get('compact-invalid').hidden, false);
+  assert.equal(ui.get('compact-flagged').hidden, false);
+  assert.match(ui.get('compact-invalid').attributes['aria-label'], /1 invalid row/);
+  assert.match(ui.get('compact-flagged').attributes['aria-label'], /1 row needs confirming/);
+  ui.get('compact-invalid').focus(); ui.advance(150); assert.equal(ui.stepping(), true);
+  ui.get('compact-invalid').fire('click'); assert.equal(ui.active().id, 'c25-rolls');
+  assert.equal(ui.active().selectionEnd, 2);
+  ui.get('compact-flagged').focus(); ui.advance(150); assert.equal(ui.stepping(), true);
+  ui.get('compact-flagged').fire('click'); assert.equal(ui.active().id, 'confirm-c1');
+  ui.enter('c25-rolls', '0');
+  assert.equal(ui.get('compact-invalid').hidden, true);
+  assert.equal(ui.get('compact-flagged').hidden, false);
+  assert.match(ui.get('compact-verdict').textContent, /Balanced/);
+  ui.get('tables').fire('click', { target: ui.get('confirm-c1') });
+  assert.equal(ui.get('compact-flagged').hidden, true);
 });

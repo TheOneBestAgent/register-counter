@@ -67,10 +67,11 @@
     box-shadow: 0 -4px 16px rgb(0 0 0 / .08);
   }
   .stepper span { flex: 1 0 100%; font-size: 14px; font-weight: 600; }
-  .stepper button { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
-  .stepper #stepper-next { flex: 1.4; background: #153b2d; color: white; border-color: #153b2d; }
-  body.amount-edit .stepper [data-step] { display: none; }
-  body.stepping main { padding-bottom: 140px; }
+  .stepper-row { display: flex; flex: 1 0 100%; gap: 8px; }
+  .stepper button { flex: 1; min-width: 0; min-height: 44px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .stepper #stepper-next { background: #153b2d; color: white; border-color: #153b2d; }
+  body.amount-edit .stepper-adjustments { display: none; }
+  body.stepping main { padding-bottom: calc(var(--stepper-height, 150px) + 96px); }
   .toast { position: fixed; bottom: calc(var(--keyboard-inset, 0px) + 12px); left: 12px; right: 12px; z-index: 30; display: flex; gap: 12px; align-items: center; justify-content: space-between; max-width: 36rem; margin-inline: auto; padding: 8px 12px; background: white; border: 1px solid var(--field-border); border-radius: 10px; box-shadow: 0 4px 12px rgb(0 0 0 / .2); }
   body.stepping .toast { bottom: calc(var(--keyboard-inset, 0px) + var(--stepper-height, 110px) + 8px); }
   button { touch-action: manipulation; }
@@ -92,6 +93,11 @@
   .row-msg button { min-height: 36px; margin-left: 8px; }
   .jump { display: block; background: transparent; border: 0; color: inherit; padding: 0; min-height: 36px; font-size: 14px; font-weight: 600; text-align: left; text-decoration: underline; }
   .jump:focus-visible { outline: 2px solid white; outline-offset: 2px; }
+  .compact-status { display: none; }
+  .compact-marker { min-width: 44px; min-height: 44px; padding: 4px; background: transparent; font-weight: 700; }
+  #compact-invalid { color: #ffc4b8; border-color: #ffc4b8; }
+  #compact-flagged { color: #ffd98a; border-color: #ffd98a; }
+  .compact-marker:focus-visible { outline: 2px solid white; outline-offset: 1px; }
   @media (pointer: coarse) { .row-msg button, .jump { min-height: 44px; } }
   @media (prefers-reduced-motion: reduce) { .tables tbody tr:not(.row-msg) > * { transition: none; } }
   @media (forced-colors: active) {
@@ -120,7 +126,12 @@
     body.stepping .summary { min-height: 48px; }
     body.stepping .summary-main { align-items: center; }
     body.stepping #total { font-size: clamp(20px, 6vw, 24px); }
-    body.stepping #banner-over-short { font-size: 13px; line-height: 1.15; }
+    body.stepping #banner-over-short { display: none; }
+    body.stepping .compact-status { display: flex; flex: 1; justify-content: flex-end; align-items: center; gap: 4px; min-width: 0; }
+    body.stepping .summary { padding-block: calc(2px + env(safe-area-inset-top)) 2px; }
+    #compact-verdict { min-width: 0; font-size: 13px; font-weight: 700; line-height: 1.15; text-align: right; overflow-wrap: anywhere; }
+    #compact-verdict.balanced { color: #9fe0b8; }
+    #compact-verdict.difference { color: #ffc4b8; }
     .tables input { scroll-margin-block: 8px; }
     /* Keep iOS's 16px edit size while fitting the specified currency example. */
     .tables input[id$="-amount"] { font-size: 16px; padding-inline: 2px; letter-spacing: -.8px; }
@@ -155,7 +166,11 @@
     <div class="toast" id="toast" hidden><span id="toast-text">Count cleared.</span> <button type="button" id="undo">Undo</button></div>
     <section class="summary" aria-label="Register totals">
       <div class="summary-main"><div><p class="total-label">Cash total</p>
-      <strong id="total">$0.00</strong></div><p id="banner-over-short" hidden></p></div>
+      <strong id="total">$0.00</strong></div><p id="banner-over-short" hidden></p>
+      <div class="compact-status"><p id="compact-verdict" hidden></p>
+        <button type="button" class="compact-marker" id="compact-invalid" hidden></button>
+        <button type="button" class="compact-marker" id="compact-flagged" hidden></button>
+      </div></div>
       <p id="pieces">0 coins · 0 bills</p>
       <div class="summary-issues"><button type="button" class="jump" id="excluded" hidden></button>
       <button type="button" class="jump" id="banner-flagged" hidden></button></div>
@@ -202,12 +217,16 @@
     </section>
     <div class="stepper" id="stepper" role="toolbar" aria-label="Adjust count" hidden>
       <span id="stepper-label"></span>
+      <div class="stepper-row stepper-adjustments">
       <button type="button" data-step="-1">−1</button>
       <button type="button" data-step="1">+1</button>
       <button type="button" data-step="5">+5</button>
       <button type="button" data-step="10">+10</button>
+      </div>
+      <div class="stepper-row">
       <button type="button" id="stepper-clear">Clear row</button>
       <button type="button" id="stepper-next">Next →</button>
+      </div>
     </div>
     <div id="announce" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
   </div>
@@ -614,11 +633,22 @@
       applying = true;
       try {
         // Blur may collapse a sum; suppress its save while replacing the state.
-        dismissUndo();
+        const undoRow = undoSnapshot?.id;
+        const lostUndo = undoSnapshot && (!undoRow ||
+          JSON.stringify(count.rows[undoRow]) !== JSON.stringify(saved.count.rows[undoRow]) ||
+          count.confirmed[undoRow] !== saved.count.confirmed[undoRow]);
+        if (lostUndo) dismissUndo();
         if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
         assignSnapshot(saved);
         floatInput.value = floatText;
         render();
+        if (lostUndo) {
+          byId('toast-text').textContent = 'Undo ended: counts updated in another tab.';
+          undoButton.hidden = true;
+          toast.hidden = false;
+          undoTimer = setTimeout(dismissUndo, 4000);
+          announce('Undo ended: counts updated in another tab. ');
+        }
       } finally { applying = false; }
     }
 
@@ -760,7 +790,7 @@
       return cents > 0n ? `Over ${formatCents(cents)}` : `Short ${formatCents(-cents)}`;
     }
 
-    function renderRow({ denom, fields }) {
+    function renderRow({ denom, fields }, refreshFocused = false) {
       const state = count.rows[denom.id];
       const row = result.rows[denom.id];
       for (const [name, input] of Object.entries(fields)) {
@@ -768,7 +798,7 @@
         input.classList.toggle('derived', derived);
         input.setAttribute('aria-label', `${input.dataset.label}${derived ? ', calculated' : ''}`);
         const value = derived ? row.display[name] : state[name];
-        if (input !== document.activeElement && input.value !== value) input.value = value;
+        if ((refreshFocused || input !== document.activeElement) && input.value !== value) input.value = value;
         setError(input, row.error?.field === name ? `err-${denom.id}` : '');
         const flagged = flaggedIds.has(denom.id) && !row.error;
         input.classList.toggle('flagged', flagged);
@@ -822,7 +852,8 @@
     }
 
     function render() {
-      const focusedJump = document.activeElement === byId('excluded') ? 'invalid' : document.activeElement === byId('banner-flagged') ? 'flagged' : null;
+      const focusedJump = ['excluded', 'compact-invalid'].some(id => document.activeElement === byId(id)) ? 'invalid' :
+        ['banner-flagged', 'compact-flagged'].some(id => document.activeElement === byId(id)) ? 'flagged' : null;
       const previousIssue = focusedJump === 'invalid' ? result?.invalidIds[0] : focusedJump === 'flagged' ? result?.flagged[0]?.id : null;
       const previousField = previousIssue && focusedJump === 'invalid' ? result.rows[previousIssue].error.field : 'count';
       result = compute(count, floatText, { expectedPlusFloat });
@@ -835,7 +866,11 @@
       if (expectedInput !== document.activeElement) expectedInput.value = count.expected;
       plusFloatInput.checked = expectedPlusFloat;
       showText('banner-flagged', flagged.length ? `${flagged.length} ${flagged.length === 1 ? 'row needs' : 'rows need'} confirming. Review` : '');
-      rows.forEach(renderRow);
+      showText('compact-invalid', invalidIds.length ? `! ${invalidIds.length}` : '');
+      byId('compact-invalid').setAttribute('aria-label', `${exclusion(invalidIds.length)}. Fix it`);
+      showText('compact-flagged', flagged.length ? `? ${flagged.length}` : '');
+      byId('compact-flagged').setAttribute('aria-label', `${flagged.length} ${flagged.length === 1 ? 'row needs' : 'rows need'} confirming. Review`);
+      rows.forEach(row => renderRow(row));
       renderIssues(result);
       renderDeposit(result);
       showMoneyError(expectedInput, expected.error, 'Expected cash');
@@ -850,6 +885,9 @@
       const banner = byId('banner-over-short');
       banner.className = byId('over-short').className;
       showText('banner-over-short', pending || (overShort === null ? '' : `${difference(overShort)}${target}`));
+      showText('compact-verdict', invalidIds.length ? 'Pending' : expected.needsFloat ? 'Enter float' : overShort === null ? '' : difference(overShort));
+      byId('compact-verdict').className = banner.className;
+      byId('compact-verdict').setAttribute('aria-label', banner.textContent);
       if (previousIssue && (focusedJump === 'invalid' ? !invalidIds.length : !flagged.length)) focusAndSelect(rows.find(row => row.denom.id === previousIssue).fields[previousField]);
     }
 
@@ -895,7 +933,7 @@
       switch (event.key) {
         case 'Escape':
           event.preventDefault();
-          clearRow(index, name);
+          if (!event.repeat) clearRow(index, name);
           return;
         case 'Enter': {
           event.preventDefault();
@@ -1041,14 +1079,19 @@
       if (target.select) focusAndSelect(target);
       else { target.focus({ preventScroll: true }); ensureVisible(target); }
     }
-    byId('excluded').addEventListener('click', () => {
+    const jumpToInvalid = () => {
       const id = result.invalidIds[0];
       if (id) focusAndSelect(rows.find(row => row.denom.id === id).fields[result.rows[id].error.field]);
-    });
-    byId('banner-flagged').addEventListener('click', () => {
+    };
+    const jumpToFlagged = () => {
       const row = rows.find(row => flaggedIds.has(row.denom.id));
       if (row) focusAndSelectControl(row.confirm);
-    });
+    };
+    for (const id of ['excluded', 'compact-invalid']) byId(id).addEventListener('click', jumpToInvalid);
+    for (const id of ['banner-flagged', 'compact-flagged']) byId(id).addEventListener('click', jumpToFlagged);
+    function isCompactMarker(target) {
+      return byId('compact-invalid') === target || byId('compact-flagged') === target;
+    }
 
     // Touch toolbar: −1/+1/+5/+10 and Next, for the focused count or rolls field.
     const stepper = byId('stepper');
@@ -1077,7 +1120,9 @@
 
     function hideStepperSoon() {
       clearTimeout(stepperTimer);
-      stepperTimer = setTimeout(() => { if (!stepper.contains(document.activeElement)) hideStepper(); }, 150);
+      stepperTimer = setTimeout(() => {
+        if (!stepper.contains(document.activeElement) && !toast.contains(document.activeElement) && !isCompactMarker(document.activeElement)) hideStepper();
+      }, 150);
     }
 
     // Keep focus (and the phone keyboard) on the field while tapping the toolbar.
@@ -1117,7 +1162,6 @@
     const undoButton = byId('undo');
 
     function dismissUndo() {
-      if (!undoSnapshot) return;
       clearTimeout(undoTimer);
       undoSnapshot = null;
       if (document.activeElement === undoButton) firstCount.focus();
@@ -1138,6 +1182,7 @@
       dismissUndo();
       undoSnapshot = snapshot;
       byId('toast-text').textContent = message;
+      undoButton.hidden = false;
       toast.hidden = false;
       undoTimer = setTimeout(dismissUndo, 10000);
     }
@@ -1147,6 +1192,7 @@
       const id = denom.id;
       const previous = { ...count.rows[id] };
       const confirmed = count.confirmed[id];
+      if (!previous.count && !previous.rolls && !previous.amount && confirmed === undefined) return;
       offerUndo({ id, row: previous, confirmed, name }, `${denom.label} row cleared.`);
       count.rows[id] = { ...emptyCount().rows[id] };
       delete count.confirmed[id];
@@ -1174,9 +1220,9 @@
         if (snapshot.confirmed === undefined) delete count.confirmed[snapshot.id];
         else count.confirmed[snapshot.id] = snapshot.confirmed;
         const row = rows.find(row => row.denom.id === snapshot.id);
-        // Re-render a currently edited cleared field too.
-        for (const [name, input] of Object.entries(row.fields)) input.value = snapshot.row[name];
         update();
+        // A derived focused field needs its calculated value, not the raw draft.
+        renderRow(row, true);
         focusAndSelect(row.fields[snapshot.name]);
         announce('Row restored. ');
       } else replaceCount(snapshot.count, 'Count restored. ');
@@ -1208,13 +1254,13 @@
     globalThis.visualViewport?.addEventListener('scroll', updateViewport);
     addEventListener('resize', updateViewport);
     document.addEventListener('focusin', event => {
-      if (rows.some(row => Object.values(row.fields).includes(event.target)) || stepper.contains(event.target) || toast.contains(event.target)) return;
+      if (rows.some(row => Object.values(row.fields).includes(event.target)) || stepper.contains(event.target) || toast.contains(event.target) || isCompactMarker(event.target)) return;
       rows.forEach(row => row.line.classList.remove('active'));
       hideStepper();
     });
     // A keyboard dismissal can blur to body with no new target. Preserve the marker.
     document.addEventListener('focusout', event => {
-      if (event.relatedTarget && !rows.some(row => Object.values(row.fields).includes(event.relatedTarget)) && !stepper.contains(event.relatedTarget) && !toast.contains(event.relatedTarget)) {
+      if (event.relatedTarget && !rows.some(row => Object.values(row.fields).includes(event.relatedTarget)) && !stepper.contains(event.relatedTarget) && !toast.contains(event.relatedTarget) && !isCompactMarker(event.relatedTarget)) {
         rows.forEach(row => row.line.classList.remove('active'));
       }
     });
