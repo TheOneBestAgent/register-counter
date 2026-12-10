@@ -274,12 +274,89 @@
       };
     }
 
+    function exactPull(rows, target) {
+      // Every denomination divides $100. A pick is r pieces (worth < $100)
+      // plus k-piece $100 blocks. For a fixed r, any number of blocks from
+      // zero through floor((available-r)/k) is possible. Track the maximum
+      // feasible blocks for each exact residue sum; smaller maxima cannot help.
+      // Ten residue picks sum to < $1000, regardless of the input counts.
+      const block = 10000n;
+      let dp = [0n];
+      const history = [];
+      for (const { id, cents } of largestFirst) {
+        const available = rows[id].pieces;
+        const k = block / cents;
+        const maxResidue = Number(available < k ? available : k - 1n);
+        const split = Number(available % k);
+        const blocks = available / k;
+        const value = Number(cents);
+        const bound = dp.length - 1 + maxResidue * value;
+        const limit = Number(target < BigInt(bound) ? target : BigInt(bound));
+        const next = Array(limit + 1).fill(null);
+        const picks = new Int32Array(limit + 1);
+        picks.fill(-1);
+        // Block capacity is blocks for r <= split, and blocks-1 thereafter.
+        // Sliding maxima over those two ranges make each layer linear in its
+        // bounded sum, rather than iterating thousands of penny picks per sum.
+        for (const [low, high, capacity] of [
+          [0, Math.min(split, maxResidue), blocks],
+          [split + 1, maxResidue, blocks - 1n]
+        ]) {
+          if (low > high) continue;
+          for (let offset = 0; offset < value && offset <= limit; offset++) {
+            const queue = [];
+            let head = 0;
+            for (let sum = offset, t = 0; sum <= limit; sum += value, t++) {
+              const index = t - low;
+              const previous = offset + index * value;
+              if (index >= 0 && previous < dp.length && dp[previous] !== null) {
+                while (queue.length > head && dp[offset + queue[queue.length - 1] * value] <= dp[previous]) queue.pop();
+                queue.push(index);
+              }
+              while (head < queue.length && queue[head] < t - high) head++;
+              if (head === queue.length) continue;
+              const best = queue[head];
+              const feasible = dp[offset + best * value] + capacity;
+              if (next[sum] === null || feasible > next[sum]) {
+                next[sum] = feasible;
+                picks[sum] = t - best;
+              }
+            }
+          }
+        }
+        dp = next;
+        history.push(picks);
+      }
+      for (let sum = Number(target % block); sum < dp.length; sum += Number(block)) {
+        const neededBlocks = (target - BigInt(sum)) / block;
+        if (dp[sum] === null || dp[sum] < neededBlocks) continue;
+        const residues = new Array(largestFirst.length);
+        let remaining = sum;
+        for (let i = largestFirst.length - 1; i >= 0; i--) {
+          residues[i] = BigInt(history[i][remaining]);
+          remaining -= Number(residues[i] * largestFirst[i].cents);
+        }
+        let blocksLeft = neededBlocks;
+        const pulls = [];
+        for (const [i, { id, cents }] of largestFirst.entries()) {
+          const k = block / cents;
+          const capacity = (rows[id].pieces - residues[i]) / k;
+          const used = capacity < blocksLeft ? capacity : blocksLeft;
+          const pieces = residues[i] + used * k;
+          if (pieces) pulls.push({ id, pieces, cents: pieces * cents });
+          blocksLeft -= used;
+        }
+        return pulls;
+      }
+      return null;
+    }
+
     function planDeposit(rows, totalCents, floatCents) {
       const depositCents = totalCents > floatCents ? totalCents - floatCents : 0n;
       const leaveCents = totalCents - depositCents;
       const belowFloatCents = totalCents < floatCents ? floatCents - totalCents : 0n;
       let remainderCents = depositCents;
-      const pulls = [];
+      let pulls = [];
       for (const { id, cents } of largestFirst) {
         if (remainderCents === 0n) break;
         const needed = remainderCents / cents;
@@ -289,6 +366,13 @@
         const pulled = pieces * cents;
         pulls.push({ id, pieces, cents: pulled });
         remainderCents -= pulled;
+      }
+      if (remainderCents) {
+        const exact = exactPull(rows, depositCents);
+        if (exact) {
+          pulls = exact;
+          remainderCents = 0n;
+        }
       }
       return { leaveCents, depositCents, belowFloatCents, pulls, pulledCents: depositCents - remainderCents, remainderCents };
     }
@@ -371,7 +455,7 @@
     try {
       const savedCount = localStorage.getItem(countKey);
       const savedFloat = localStorage.getItem(floatKey);
-      if (savedFloat?.trim()) floatText = savedFloat.slice(0, LIMITS.money);
+      if (savedFloat !== null) floatText = savedFloat.slice(0, LIMITS.money);
       expectedPlusFloat = localStorage.getItem(plusFloatKey) === 'true';
       if (savedCount !== null) {
         try {
@@ -714,6 +798,9 @@
       const { denom, fields } = rows[index];
       const state = count.rows[denom.id];
       const row = result.rows[denom.id];
+      // A derived Loose field must not replace an invalid Amount entry.
+      // Editing or clearing Amount (or explicitly typing Loose) remains available.
+      if (name === 'count' && state.anchor === 'amount' && !row.ok) return;
       const parsed = parseCount(state[name]).value ?? 0n;
       const base = name === 'rolls' || !row.ok ? parsed : row.loose;
       const next = base + BigInt(button.dataset.step);
