@@ -67,11 +67,11 @@
     box-shadow: 0 -4px 16px rgb(0 0 0 / .08);
   }
   .stepper span { flex: 1 0 100%; font-size: 14px; font-weight: 600; }
-  .stepper-row { display: flex; flex: 1 0 100%; gap: 8px; }
-  .stepper button { flex: 1; min-width: 0; min-height: 44px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .stepper-row { display: flex; flex: 1 0 100%; gap: 4px; }
+  .stepper button { flex: 1; min-width: 0; height: 44px; padding-inline: 2px; font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
   .stepper #stepper-next { background: #153b2d; color: white; border-color: #153b2d; }
-  body.amount-edit .stepper-adjustments { display: none; }
-  body.stepping main { padding-bottom: calc(var(--stepper-height, 150px) + 96px); }
+  body.stepper-no-label #stepper-label { display: none; }
+  body.stepping main { padding-bottom: calc(var(--stepper-height, 90px) + 96px); }
   .toast { position: fixed; bottom: calc(var(--keyboard-inset, 0px) + 12px); left: 12px; right: 12px; z-index: 30; display: flex; gap: 12px; align-items: center; justify-content: space-between; max-width: 36rem; margin-inline: auto; padding: 8px 12px; background: white; border: 1px solid var(--field-border); border-radius: 10px; box-shadow: 0 4px 12px rgb(0 0 0 / .2); }
   body.stepping .toast { bottom: calc(var(--keyboard-inset, 0px) + var(--stepper-height, 110px) + 8px); }
   button { touch-action: manipulation; }
@@ -94,7 +94,9 @@
   .jump { display: block; background: transparent; border: 0; color: inherit; padding: 0; min-height: 36px; font-size: 14px; font-weight: 600; text-align: left; text-decoration: underline; }
   .jump:focus-visible { outline: 2px solid white; outline-offset: 2px; }
   .compact-status { display: none; }
-  .compact-marker { min-width: 44px; min-height: 44px; padding: 4px; background: transparent; font-weight: 700; }
+  .compact-marker { flex: none; min-width: 44px; min-height: 44px; padding: 4px; background: transparent; font-size: 14px; font-weight: 700; white-space: nowrap; }
+  body.compact-check #compact-flagged { font-size: 0; }
+  body.compact-check #compact-flagged::after { content: attr(data-short); font-size: 14px; }
   #compact-invalid { color: #ffc4b8; border-color: #ffc4b8; }
   #compact-flagged { color: #ffd98a; border-color: #ffd98a; }
   .compact-marker:focus-visible { outline: 2px solid white; outline-offset: 1px; }
@@ -125,10 +127,13 @@
     body.stepping .summary #excluded, body.stepping .summary #banner-flagged, body.stepping .total-label { display: none; }
     body.stepping .summary { min-height: 48px; }
     body.stepping .summary-main { align-items: center; }
+    body.stepping .summary-main > div:first-child { flex: 0 1 40%; }
     body.stepping #total { font-size: clamp(20px, 6vw, 24px); }
     body.stepping #banner-over-short { display: none; }
     body.stepping .compact-status { display: flex; flex: 1; justify-content: flex-end; align-items: center; gap: 4px; min-width: 0; }
     body.stepping .summary { padding-block: calc(2px + env(safe-area-inset-top)) 2px; }
+    /* Keep the measured box stable while freeing its pixels for the edited field. */
+    body.stepping.summary-suppressed .summary { visibility: hidden; pointer-events: none; }
     #compact-verdict { min-width: 0; font-size: 13px; font-weight: 700; line-height: 1.15; text-align: right; overflow-wrap: anywhere; }
     #compact-verdict.balanced { color: #9fe0b8; }
     #compact-verdict.difference { color: #ffc4b8; }
@@ -217,15 +222,13 @@
     </section>
     <div class="stepper" id="stepper" role="toolbar" aria-label="Adjust count" hidden>
       <span id="stepper-label"></span>
-      <div class="stepper-row stepper-adjustments">
+      <div class="stepper-row">
       <button type="button" data-step="-1">−1</button>
       <button type="button" data-step="1">+1</button>
       <button type="button" data-step="5">+5</button>
       <button type="button" data-step="10">+10</button>
-      </div>
-      <div class="stepper-row">
-      <button type="button" id="stepper-clear">Clear row</button>
-      <button type="button" id="stepper-next">Next →</button>
+      <button type="button" id="stepper-clear" aria-label="Clear row">Clear</button>
+      <button type="button" id="stepper-next" aria-label="Next field">Next</button>
       </div>
     </div>
     <div id="announce" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
@@ -536,6 +539,11 @@
 </script>
 <script id="ui">
   'use strict';
+
+  function viewportBudget({ height, top = 0, summaryBottom, controlsTop, toastHeight = 0 }) {
+    const clearance = controlsTop - Math.max(top, summaryBottom) - (toastHeight ? toastHeight + 8 : 0);
+    return { hideLabel: height < 360, hideSummary: clearance < 52 };
+  }
 
   if (supportsBigInt && globalThis.RegisterModel) {
     const { DENOMS, MAX_COUNT, revisionAction, confirmationKey, emptyCount, normalizeCount, compute, formatCents, parseCount } = RegisterModel;
@@ -866,9 +874,10 @@
       if (expectedInput !== document.activeElement) expectedInput.value = count.expected;
       plusFloatInput.checked = expectedPlusFloat;
       showText('banner-flagged', flagged.length ? `${flagged.length} ${flagged.length === 1 ? 'row needs' : 'rows need'} confirming. Review` : '');
-      showText('compact-invalid', invalidIds.length ? `! ${invalidIds.length}` : '');
+      showText('compact-invalid', invalidIds.length ? `${invalidIds.length} fix` : '');
       byId('compact-invalid').setAttribute('aria-label', `${exclusion(invalidIds.length)}. Fix it`);
-      showText('compact-flagged', flagged.length ? `? ${flagged.length}` : '');
+      showText('compact-flagged', flagged.length ? `${flagged.length} check` : '');
+      byId('compact-flagged').setAttribute('data-short', `+${flagged.length}`);
       byId('compact-flagged').setAttribute('aria-label', `${flagged.length} ${flagged.length === 1 ? 'row needs' : 'rows need'} confirming. Review`);
       rows.forEach(row => renderRow(row));
       renderIssues(result);
@@ -907,6 +916,7 @@
       save();
       clearTimeout(announceTimer);
       announceTimer = setTimeout(announce, 800);
+      if (document.body.classList.contains('stepping')) ensureVisible(document.activeElement);
     }
 
     function focusAndSelect(input) {
@@ -1105,6 +1115,7 @@
       stepTarget = { index, name };
       const { label, roll } = rows[index].denom;
       byId('stepper-label').textContent = `${label} ${name === 'amount' ? 'amount' : name === 'rolls' ? 'rolls' : roll ? 'loose' : 'count'}`;
+      stepper.setAttribute('aria-label', `Adjust ${byId('stepper-label').textContent}`);
       stepper.hidden = false;
       document.body.classList.add('stepping');
       document.body.classList.toggle('amount-edit', name === 'amount');
@@ -1116,6 +1127,8 @@
       stepper.hidden = true;
       document.body.classList.remove('stepping');
       document.body.classList.remove('amount-edit');
+      document.body.classList.remove('stepper-no-label');
+      document.body.classList.remove('summary-suppressed');
     }
 
     function hideStepperSoon() {
@@ -1166,6 +1179,7 @@
       undoSnapshot = null;
       if (document.activeElement === undoButton) firstCount.focus();
       toast.hidden = true;
+      updateViewport();
     }
 
     function replaceCount(next, message) {
@@ -1233,22 +1247,36 @@
     function ensureVisible(input) {
       if (!input?.getBoundingClientRect) return;
       requestAnimationFrame(() => {
+        updateViewport(false);
         const viewport = globalThis.visualViewport;
         const rect = input.getBoundingClientRect();
         const summary = document.querySelector('.summary').getBoundingClientRect();
-        const top = Math.max(viewport?.offsetTop ?? 0, summary.bottom > 0 && summary.top <= (viewport?.offsetTop ?? 0) + 1 ? summary.bottom : 0) + 8;
+        const summaryBottom = document.body.classList.contains('summary-suppressed') ? 0 : summary.bottom;
+        const top = Math.max(viewport?.offsetTop ?? 0, summaryBottom > 0 && summary.top <= (viewport?.offsetTop ?? 0) + 1 ? summaryBottom : 0) + 8;
         const bottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight) - (stepper.hidden ? 8 : stepper.getBoundingClientRect().height + 8) - (toast.hidden ? 0 : toast.getBoundingClientRect().height + 8);
         if (rect.top < top) scrollBy(0, rect.top - top);
         else if (rect.bottom > bottom) scrollBy(0, rect.bottom - bottom);
       });
     }
-    function updateViewport() {
+    function updateViewport(scrollField = true) {
       if (!document.documentElement) return;
       const viewport = globalThis.visualViewport;
+      const height = viewport?.height ?? innerHeight;
+      const top = viewport?.offsetTop ?? 0;
       const inset = coarse.matches && viewport ? Math.max(0, innerHeight - viewport.height - viewport.offsetTop) : 0;
       document.documentElement.style.setProperty('--keyboard-inset', `${inset}px`);
-      document.documentElement.style.setProperty('--stepper-height', `${stepper.hidden ? 0 : stepper.getBoundingClientRect().height}px`);
-      if (stepTarget) ensureVisible(rows[stepTarget.index].fields[stepTarget.name]);
+      document.body.classList.toggle('stepper-no-label', !!stepTarget && height < 360);
+      const status = document.querySelector('.compact-status');
+      document.body.classList.remove('compact-check');
+      if (stepTarget && !byId('compact-invalid').hidden && !byId('compact-flagged').hidden &&
+          status.scrollWidth > status.clientWidth) document.body.classList.add('compact-check');
+      const controls = stepper.getBoundingClientRect();
+      document.documentElement.style.setProperty('--stepper-height', `${stepper.hidden ? 0 : controls.height}px`);
+      const budget = viewportBudget({ height, top,
+        summaryBottom: document.querySelector('.summary').getBoundingClientRect().bottom,
+        controlsTop: controls.top, toastHeight: toast.hidden ? 0 : toast.getBoundingClientRect().height });
+      document.body.classList.toggle('summary-suppressed', !!stepTarget && coarse.matches && innerWidth <= 760 && budget.hideSummary);
+      if (scrollField && stepTarget) ensureVisible(rows[stepTarget.index].fields[stepTarget.name]);
     }
     globalThis.visualViewport?.addEventListener('resize', updateViewport);
     globalThis.visualViewport?.addEventListener('scroll', updateViewport);

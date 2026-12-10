@@ -69,7 +69,11 @@ function app(storage = new Map(), options = {}) {
     const start = html.lastIndexOf('<', match.index);
     const tag = html.slice(start + 1).match(/^\w+/)?.[0];
     const element = new Element(tag); element.id = match[1];
-    element.hidden = /\bhidden\b/.test(html.slice(start, html.indexOf('>', start)));
+    const end = html.indexOf('>', start);
+    const opening = html.slice(start, end);
+    element.hidden = /\bhidden\b/.test(opening);
+    for (const [, key, value] of opening.matchAll(/([\w:-]+)="([^"]*)"/g)) element.setAttribute(key, value);
+    if (tag === 'button') element.textContent = html.slice(end + 1, html.indexOf('<', end + 1));
   }
   elements.get('pulls').tBodies = [new Element('tbody')];
   document.body = new Element('body');
@@ -85,7 +89,7 @@ function app(storage = new Map(), options = {}) {
     matchMedia: () => ({ matches: true }), setTimeout: (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; }, clearTimeout: id => timers.delete(id) });
   vm.runInContext(script('model'), context);
   vm.runInContext(script('ui'), context);
-  return { storage, session, active: () => document.activeElement, stepping: () => document.body.classList.contains('stepping'),
+  return { storage, session, budget: context.viewportBudget, active: () => document.activeElement, stepping: () => document.body.classList.contains('stepping'),
     advance(ms) { for (const [id, timer] of [...timers]) { if (!timers.has(id)) continue; if (timer.delay <= ms) { timers.delete(id); timer.fn(); } else timer.delay -= ms; } }, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
@@ -739,4 +743,38 @@ test('review 4: both compact issue markers are available and use the row focus j
   assert.match(ui.get('compact-verdict').textContent, /Balanced/);
   ui.get('tables').fire('click', { target: ui.get('confirm-c1') });
   assert.equal(ui.get('compact-flagged').hidden, true);
+});
+
+test('round 2: short viewport budget reserves a full field and stays stable while the summary is hidden', () => {
+  const { budget } = app();
+  // The hidden summary retains its measured box, so repeated updates cannot flip the result.
+  const cramped = { height: 211, top: 0, summaryBottom: 48, controlsTop: 146, toastHeight: 62 };
+  for (let frame = 0; frame < 5; frame++) {
+    const result = budget(cramped);
+    assert.equal(result.hideLabel, true); assert.equal(result.hideSummary, true);
+  }
+  assert.equal(budget({ ...cramped, toastHeight: 0 }).hideSummary, false);
+  assert.equal(budget({ ...cramped, height: 640, controlsTop: 551 }).hideSummary, false);
+  assert.equal(budget({ ...cramped, height: 340, controlsTop: 275 }).hideSummary, false);
+  assert.equal(budget({ ...cramped, height: 544, controlsTop: 455 }).hideLabel, false);
+  assert.equal(budget({ ...cramped, height: 359 }).hideLabel, true);
+  assert.equal(budget({ ...cramped, height: 360 }).hideLabel, false);
+  assert.equal(budget({ height: 211, top: 30, summaryBottom: 78, controlsTop: 176, toastHeight: 62 }).hideSummary, true);
+  assert.equal(budget({ height: 211, top: 0, summaryBottom: 48, controlsTop: 100 }).hideSummary, false);
+  assert.equal(budget({ height: 211, top: 0, summaryBottom: 48, controlsTop: 99 }).hideSummary, true);
+});
+
+test('round 2: toolbar labels and readable issue markers keep their full accessible names', () => {
+  const ui = app();
+  assert.equal(ui.get('stepper-clear').textContent, 'Clear');
+  assert.equal(ui.get('stepper-clear').attributes['aria-label'], 'Clear row');
+  assert.equal(ui.get('stepper-next').textContent, 'Next');
+  assert.equal(ui.get('stepper-next').attributes['aria-label'], 'Next field');
+  ui.enter('c1-count', '9999'); ui.enter('c25-rolls', '4x');
+  assert.equal(ui.get('compact-invalid').textContent, '1 fix');
+  assert.equal(ui.get('compact-flagged').textContent, '1 check');
+  assert.equal(ui.get('compact-flagged').attributes['data-short'], '+1');
+  assert.match(ui.get('stepper').attributes['aria-label'], /25¢ rolls/);
+  assert.match(ui.get('compact-invalid').attributes['aria-label'], /1 invalid row/);
+  assert.match(ui.get('compact-flagged').attributes['aria-label'], /1 row needs confirming/);
 });
