@@ -1,0 +1,843 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Register Counter</title>
+<style>
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: #f1f4ef; color: #182921; font: 16px system-ui, sans-serif; }
+  main { max-width: 960px; margin: auto; padding: clamp(16px, 5vw, 48px); }
+  header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 20px; }
+  h1 { margin: 0; font-size: clamp(26px, 5vw, 36px); letter-spacing: -.04em; }
+  h2 { margin: 0 0 16px; font-size: 20px; }
+  .summary { background: #153b2d; color: white; padding: 20px 24px; border-radius: 16px; }
+  .summary p { margin: 0; }
+  #total { display: block; font-size: clamp(32px, 7vw, 50px); overflow-wrap: anywhere; }
+  #excluded { margin-top: 8px; font-weight: 600; }
+  .hint, .derived { color: #43594d; }
+  .hint { line-height: 1.5; }
+  .tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+  .panel { background: white; padding: 16px; border: 1px solid #d4ded5; border-radius: 16px; }
+  table { width: 100%; table-layout: fixed; border-spacing: 0 6px; }
+  caption { text-align: left; font-size: 20px; font-weight: 700; margin-bottom: 8px; }
+  th { text-align: left; font-size: 14px; overflow-wrap: anywhere; padding-right: 5px; }
+  .coins th:first-child { width: 17%; }
+  .coins th:nth-child(2) { width: 20%; }
+  .bills th:first-child { width: 25%; }
+  td { padding-right: 6px; overflow-wrap: anywhere; }
+  td:last-child { padding-right: 0; }
+  input, button { font: inherit; border-radius: 8px; border: 1px solid #899e90; min-height: 44px; }
+  input { width: 100%; padding: 7px; background: #f8faf7; color: inherit; font-variant-numeric: tabular-nums; }
+  input.derived { color: #52655a; }
+  button { background: white; padding: 7px 13px; color: inherit; cursor: pointer; }
+  input:focus-visible, button:focus-visible { outline: 2px solid #17633e; outline-offset: 1px; }
+  input[aria-invalid=true] { border-color: #a42c22; background: #fff4f1; }
+  #errors, .field-error, .difference { color: #8d231a; }
+  .warning { color: #73500d; }
+  .balanced { color: #17633e; }
+  #end-of-shift { margin-top: 16px; }
+  .money-field { max-width: 20rem; }
+  .money-field label { display: block; margin-bottom: 6px; }
+  .money-field p { margin: 8px 0; }
+  .shift-totals { display: flex; flex-wrap: wrap; gap: 12px 24px; }
+  .shift-totals div { min-width: 0; }
+  .shift-totals dd { margin: 4px 0 0; font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+  .pulls caption { font-size: 16px; }
+  .pulls th:first-child { width: 34%; }
+  .pulls th:nth-child(2) { width: 24%; }
+  .pulls th:nth-child(3) { width: 20%; }
+  .pulls { margin: 16px 0; }
+  #copy { margin-top: 16px; }
+  input.flagged { border-color: #b7801c; background: #fff8e6; }
+  #errors li { margin-bottom: 6px; }
+  #errors li button { margin-left: 8px; min-height: 36px; padding: 4px 10px; }
+  .check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 6px; line-height: 1.3; }
+  .check input { width: 22px; height: 22px; min-height: 0; flex: none; margin: 0; }
+  #banner-over-short { margin-top: 8px; font-size: 20px; font-weight: 700; }
+  #banner-over-short.balanced { color: #9fe0b8; }
+  #banner-over-short.difference { color: #ffc4b8; }
+  #banner-flagged { margin-top: 8px; font-weight: 600; color: #ffd98a; }
+  .stepper {
+    position: fixed; left: 0; right: 0; bottom: 0; z-index: 10; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+    padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: white; border-top: 1px solid #d4ded5;
+    box-shadow: 0 -4px 16px rgb(0 0 0 / .08);
+  }
+  .stepper span { flex: 1 0 100%; font-size: 14px; font-weight: 600; }
+  .stepper button { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+  .stepper #stepper-next { flex: 1.4; background: #153b2d; color: white; border-color: #153b2d; }
+  body.stepping main { padding-bottom: 140px; }
+  .toast { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
+  .visually-hidden {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+  }
+  @media (max-width: 760px) { .tables { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 420px) {
+    .panel { padding: 12px; }
+    .coins th:first-child { width: 16%; }
+    .coins th:nth-child(2) { width: 25%; }
+    .tables th { font-size: 13px; padding-right: 3px; }
+    .tables td { padding-right: 4px; }
+    .tables td:last-child { padding-right: 0; }
+    .tables input { padding-inline: 5px; }
+    .pulls th { font-size: 13px; }
+    .pulls th:first-child { width: 36%; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <p id="unsupported">This counter needs JavaScript and a current browser. Enable JavaScript, or use a current Chrome, Edge, Firefox or Safari.</p>
+  <div id="counter" hidden>
+    <header><h1>Register Counter</h1><button type="button" id="new-count">New count</button></header>
+    <div class="toast" id="toast" hidden>Count cleared. <button type="button" id="undo">Undo</button></div>
+    <section class="summary" aria-label="Register totals">
+      <p>Cash total</p>
+      <strong id="total">$0.00</strong>
+      <p id="pieces">0 coins · 0 bills</p>
+      <p id="excluded" hidden></p>
+      <p id="banner-flagged" hidden></p>
+      <p id="banner-over-short" hidden></p>
+    </section>
+    <p class="hint" id="storage-notice" hidden>Autosave is unavailable in this browser. Don't close this tab until you're done.</p>
+    <p class="hint" id="instructions">Type a count or an amount on any row. Rolls add to the row. If you typed an amount, it stays fixed when you change rolls, and the loose count adjusts. You can type sums like 40+40+12 in any count. Enter moves down the column. Left and right arrows step through rolls, then loose coins, then on to the next denomination.</p>
+    <div class="tables" id="tables"></div>
+    <ul id="errors" hidden></ul>
+
+    <section class="panel" id="end-of-shift" aria-labelledby="shift-heading">
+      <h2 id="shift-heading">End of shift</h2>
+      <div class="money-field">
+        <label for="float">Float ($)</label>
+        <input id="float" type="text" inputmode="decimal" enterkeyhint="done" autocomplete="off" spellcheck="false">
+        <p class="field-error" id="float-error" hidden></p>
+      </div>
+      <p id="deposit-blocked" hidden></p>
+      <div id="deposit-plan">
+        <dl class="shift-totals">
+          <div><dt>Leave in drawer</dt><dd id="leave"></dd></div>
+          <div><dt>Deposit</dt><dd id="deposit"></dd></div>
+        </dl>
+        <p id="below-float" hidden></p>
+        <table class="pulls" id="pulls" hidden>
+          <caption>Suggested pulls</caption>
+          <thead><tr><th scope="col">Denomination</th><th scope="col">Counted</th><th scope="col">Pull</th><th scope="col">Leave</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <p class="warning" id="remainder" hidden></p>
+      </div>
+      <div class="money-field">
+        <label for="expected">Expected cash (from POS)</label>
+        <input id="expected" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="Optional">
+        <label class="check"><input type="checkbox" id="expected-plus-float"> POS shows cash sales only, so add the float</label>
+        <p class="field-error" id="expected-error" hidden></p>
+        <p id="over-short" hidden></p>
+      </div>
+      <button type="button" id="copy">Copy summary</button>
+    </section>
+    <div class="stepper" id="stepper" role="toolbar" aria-label="Adjust count" hidden>
+      <span id="stepper-label"></span>
+      <button type="button" data-step="-1">−1</button>
+      <button type="button" data-step="1">+1</button>
+      <button type="button" data-step="5">+5</button>
+      <button type="button" data-step="10">+10</button>
+      <button type="button" id="stepper-next">Next →</button>
+    </div>
+    <div id="announce" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+  </div>
+</main>
+<script>
+  var supportsBigInt = typeof BigInt === 'function';
+</script>
+<script id="model">
+  'use strict';
+
+  (() => {
+    const DENOMS = [
+      { id: 'c1', cents: 1n, kind: 'coin', label: '1¢', roll: 50n, maxLoose: 500n },
+      { id: 'c5', cents: 5n, kind: 'coin', label: '5¢', roll: 40n, maxLoose: 400n },
+      { id: 'c10', cents: 10n, kind: 'coin', label: '10¢', roll: 50n, maxLoose: 500n },
+      { id: 'c25', cents: 25n, kind: 'coin', label: '25¢', roll: 40n, maxLoose: 400n },
+      { id: 'b1', cents: 100n, kind: 'bill', label: '$1', maxLoose: 500n },
+      { id: 'b5', cents: 500n, kind: 'bill', label: '$5', maxLoose: 300n },
+      { id: 'b10', cents: 1000n, kind: 'bill', label: '$10', maxLoose: 200n },
+      { id: 'b20', cents: 2000n, kind: 'bill', label: '$20', maxLoose: 200n },
+      { id: 'b50', cents: 5000n, kind: 'bill', label: '$50', maxLoose: 50n },
+      { id: 'b100', cents: 10000n, kind: 'bill', label: '$100', maxLoose: 50n }
+    ];
+    const LIMITS = { count: 24, rolls: 12, amount: 13, money: 13 };
+    const SANITY = { maxRolls: 40n };
+    const largestFirst = [...DENOMS].reverse();
+    const integer = new Intl.NumberFormat('en-US');
+    const wholeNumber = /^(?:\d+|\d{1,3}(?:,\d{3})+)$/;
+    const money = /^\$?(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{0,2})?|\.\d{1,2})$/;
+
+    function parseCount(text) {
+      const value = text.trim();
+      if (!value) return { value: 0n };
+      // Sums like 40+40+12 are allowed; a trailing + (mid-typing) is ignored.
+      const parts = value.replace(/\+\s*$/, '').split('+').map(part => part.trim());
+      if (!parts.every(part => wholeNumber.test(part))) {
+        return { error: 'must be a whole number of zero or more (sums like 20+15 work too).' };
+      }
+      return { value: parts.reduce((sum, part) => sum + BigInt(part.replace(/,/g, '')), 0n) };
+    }
+
+    function parseAmount(text) {
+      const value = text.trim();
+      if (!value) return { cents: 0n };
+      if (!money.test(value)) return { error: 'must be zero or more with up to two decimal places.' };
+      const [whole, fraction = ''] = value.replace(/[$,]/g, '').split('.');
+      return { cents: BigInt(whole) * 100n + BigInt(fraction.padEnd(2, '0')) };
+    }
+
+    function decimalCents(cents) {
+      return `${cents / 100n}.${String(cents % 100n).padStart(2, '0')}`;
+    }
+
+    function formatCents(cents) {
+      const absolute = cents < 0n ? -cents : cents;
+      const fraction = String(absolute % 100n).padStart(2, '0');
+      return `${cents < 0n ? '-' : ''}$${integer.format(absolute / 100n)}.${fraction}`;
+    }
+
+    function emptyCount() {
+      const rows = Object.fromEntries(DENOMS.map(({ id }) => [
+        id, { count: '', rolls: '', amount: '', anchor: 'count' }
+      ]));
+      return { v: 1, rows, expected: '', confirmed: {} };
+    }
+
+    function record(value) {
+      return value !== null && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function normalizeCount(value) {
+      const clean = emptyCount();
+      if (!record(value) || value.v !== 1 || !record(value.rows)) return clean;
+      if (typeof value.expected === 'string') clean.expected = value.expected.slice(0, LIMITS.money);
+      if (record(value.confirmed)) {
+        for (const { id } of DENOMS) {
+          if (typeof value.confirmed[id] === 'string' && /^\d+$/.test(value.confirmed[id])) clean.confirmed[id] = value.confirmed[id];
+        }
+      }
+      for (const { id } of DENOMS) {
+        const row = value.rows[id];
+        if (!record(row)) continue;
+        for (const field of ['count', 'rolls', 'amount']) {
+          if (typeof row[field] === 'string') clean.rows[id][field] = row[field].slice(0, LIMITS[field]);
+        }
+        if (row.anchor === 'amount') clean.rows[id].anchor = 'amount';
+      }
+      return clean;
+    }
+
+    function computeRow(denom, row) {
+      const { label, roll } = denom;
+      const invalid = (field, text) => ({
+        ok: false, error: { field, text }, loose: 0n, rolledPieces: 0n, pieces: 0n, cents: 0n,
+        display: { count: '', amount: '' }
+      });
+
+      const rolls = parseCount(roll ? row.rolls : '');
+      if (rolls.error) return invalid('rolls', `${label} rolls ${rolls.error}`);
+      const rolledPieces = rolls.value * (roll ?? 0n);
+      const rolledCents = rolledPieces * denom.cents;
+
+      // The displayed field is derived. Only the active entry and rolls are inputs to the math.
+      let loose;
+      if (row.anchor === 'amount') {
+        const amount = parseAmount(row.amount);
+        if (amount.error) return invalid('amount', `${label} amount ${amount.error}`);
+        const cents = row.amount.trim() ? amount.cents : rolledCents;
+        if (cents % denom.cents !== 0n) {
+          return invalid('amount', `${label} amount must be a multiple of ${label}.`);
+        }
+        if (cents < rolledCents) {
+          return invalid('amount', `${label} amount (${formatCents(cents)}) is less than the ${formatCents(rolledCents)} in rolls.`);
+        }
+        loose = (cents - rolledCents) / denom.cents;
+      } else {
+        const count = parseCount(row.count);
+        if (count.error) return invalid('count', `${label} count ${count.error}`);
+        loose = count.value;
+      }
+
+      const pieces = loose + rolledPieces;
+      const cents = pieces * denom.cents;
+      const blank = pieces === 0n && !row[row.anchor].trim() && !(roll && row.rolls.trim());
+      return {
+        ok: true, error: null, loose, rolledPieces, pieces, cents,
+        display: { count: blank ? '' : String(loose), amount: blank ? '' : decimalCents(cents) }
+      };
+    }
+
+    function planDeposit(rows, totalCents, floatCents) {
+      const depositCents = totalCents > floatCents ? totalCents - floatCents : 0n;
+      const leaveCents = totalCents - depositCents;
+      const belowFloatCents = totalCents < floatCents ? floatCents - totalCents : 0n;
+      let remainderCents = depositCents;
+      const pulls = [];
+      for (const { id, cents } of largestFirst) {
+        if (remainderCents === 0n) break;
+        const needed = remainderCents / cents;
+        const available = rows[id].pieces;
+        const pieces = needed < available ? needed : available;
+        if (pieces === 0n) continue;
+        const pulled = pieces * cents;
+        pulls.push({ id, pieces, cents: pulled });
+        remainderCents -= pulled;
+      }
+      return { leaveCents, depositCents, belowFloatCents, pulls, pulledCents: depositCents - remainderCents, remainderCents };
+    }
+
+    function compute(count, floatText, { expectedPlusFloat = false } = {}) {
+      const rows = {};
+      const invalidIds = [];
+      const flagged = [];
+      let totalCents = 0n;
+      let coins = 0n;
+      let bills = 0n;
+      for (const denom of DENOMS) {
+        const { id, roll, label } = denom;
+        const row = computeRow(denom, count.rows[id]);
+        rows[id] = row;
+        if (!row.ok) {
+          invalidIds.push(id);
+          continue;
+        }
+        totalCents += row.cents;
+        if (roll) coins += row.pieces;
+        else bills += row.pieces;
+        // Unusually high rows count toward the total but hold the deposit until confirmed.
+        // A confirmation is tied to the piece count, so changing the row asks again.
+        const rolls = roll ? row.rolledPieces / roll : 0n;
+        if ((row.loose > denom.maxLoose || rolls > SANITY.maxRolls) && count.confirmed?.[id] !== String(row.pieces)) {
+          const what = rolls > SANITY.maxRolls ? `${integer.format(rolls)} rolls` : `${integer.format(row.loose)} ${roll ? 'loose' : 'bills'}`;
+          flagged.push({ id, text: `${label}: ${what} (${formatCents(row.cents)}) is unusually high.` });
+        }
+      }
+
+      const parsedFloat = floatText.trim() ? parseAmount(floatText) : { error: 'Enter the float (0 for none).' };
+      const parsedExpected = count.expected.trim() ? parseAmount(count.expected) : {};
+      const float = { cents: parsedFloat.cents ?? null, error: parsedFloat.error ?? null };
+      const hasExpected = parsedExpected.cents !== undefined;
+      const needsFloat = hasExpected && expectedPlusFloat && float.cents === null;
+      const targetCents = !hasExpected || needsFloat ? null : parsedExpected.cents + (expectedPlusFloat ? float.cents : 0n);
+      const expected = {
+        cents: parsedExpected.cents ?? null,
+        error: parsedExpected.error ?? null,
+        plusFloat: expectedPlusFloat,
+        needsFloat,
+        targetCents,
+        overShortCents: targetCents === null ? null : totalCents - targetCents
+      };
+      const deposit = float.error || invalidIds.length || flagged.length ? null : planDeposit(rows, totalCents, float.cents);
+      return { rows, totalCents, coins, bills, invalidIds, flagged, float, deposit, expected };
+    }
+
+    globalThis.RegisterModel = {
+      DENOMS, SANITY, LIMITS, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, compute, planDeposit
+    };
+  })();
+</script>
+<script id="ui">
+  'use strict';
+
+  if (supportsBigInt && globalThis.RegisterModel) {
+    const { DENOMS, LIMITS, emptyCount, normalizeCount, compute, formatCents, parseCount } = RegisterModel;
+    const byId = id => document.getElementById(id);
+    const countKey = 'register-counter:count';
+    const floatKey = 'register-counter:float';
+    const plusFloatKey = 'register-counter:expected-plus-float';
+    const plusFloatInput = byId('expected-plus-float');
+    const floatInput = byId('float');
+    const expectedInput = byId('expected');
+    const copyButton = byId('copy');
+    const integer = new Intl.NumberFormat('en-US');
+    const rows = [];
+    const pullBody = byId('pulls').tBodies[0];
+    let count = emptyCount();
+    let floatText = '300.00';
+    let expectedPlusFloat = false;
+    let result;
+    let announceTimer;
+    let undoTimer;
+    let undoSnapshot;
+    let copyTimer;
+
+    try {
+      const savedCount = localStorage.getItem(countKey);
+      const savedFloat = localStorage.getItem(floatKey);
+      if (savedFloat?.trim()) floatText = savedFloat.slice(0, LIMITS.money);
+      expectedPlusFloat = localStorage.getItem(plusFloatKey) === 'true';
+      if (savedCount !== null) {
+        try {
+          count = normalizeCount(JSON.parse(savedCount));
+        } catch {
+          count = emptyCount();
+        }
+      }
+    } catch {
+      byId('storage-notice').hidden = false;
+    }
+
+    function save() {
+      try {
+        localStorage.setItem(countKey, JSON.stringify(count));
+        localStorage.setItem(floatKey, floatText);
+        localStorage.setItem(plusFloatKey, String(expectedPlusFloat));
+      } catch {
+        byId('storage-notice').hidden = false;
+      }
+    }
+
+    function showText(id, value) {
+      const element = byId(id);
+      element.textContent = value;
+      element.hidden = !value;
+    }
+
+    function setError(input, errorId) {
+      if (errorId) {
+        input.setAttribute('aria-invalid', 'true');
+        input.setAttribute('aria-describedby', errorId);
+      } else {
+        input.removeAttribute('aria-invalid');
+        input.removeAttribute('aria-describedby');
+      }
+    }
+
+    function showMoneyError(input, error, label) {
+      const errorId = `${input.id}-error`;
+      showText(errorId, error ? [label, error].filter(Boolean).join(' ') : '');
+      setError(input, error ? errorId : '');
+    }
+
+    function exclusion(size) {
+      return `Excludes ${size} invalid ${size === 1 ? 'row' : 'rows'}`;
+    }
+
+    function difference(cents) {
+      if (cents === 0n) return 'Balanced';
+      return cents > 0n ? `Over ${formatCents(cents)}` : `Short ${formatCents(-cents)}`;
+    }
+
+    function renderRow({ denom, fields }) {
+      const state = count.rows[denom.id];
+      const row = result.rows[denom.id];
+      for (const [name, input] of Object.entries(fields)) {
+        const derived = name !== 'rolls' && name !== state.anchor;
+        input.classList.toggle('derived', derived);
+        const value = derived ? row.display[name] : state[name];
+        if (input !== document.activeElement && input.value !== value) input.value = value;
+        setError(input, row.error?.field === name ? `err-${denom.id}` : '');
+        const flagged = flaggedIds.has(denom.id) && !row.error;
+        input.classList.toggle('flagged', flagged);
+        if (flagged) input.setAttribute('aria-describedby', `flag-${denom.id}`);
+      }
+    }
+
+    let flaggedIds = new Set();
+
+    function renderIssues({ invalidIds, flagged }) {
+      const list = byId('errors');
+      list.replaceChildren();
+      for (const id of invalidIds) {
+        const item = document.createElement('li');
+        item.id = `err-${id}`;
+        item.textContent = result.rows[id].error.text;
+        list.append(item);
+      }
+      for (const { id, text } of flagged) {
+        const item = document.createElement('li');
+        item.className = 'warning';
+        item.id = `flag-${id}`;
+        item.textContent = `${text} Check it, then confirm.`;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.confirm = id;
+        button.textContent = 'It’s right';
+        item.append(button);
+        list.append(item);
+      }
+      list.hidden = !list.children.length;
+    }
+
+    function renderDeposit({ deposit, invalidIds, float, rows: counted }) {
+      showMoneyError(floatInput, float.error, floatText.trim() ? 'Float' : '');
+      byId('deposit-plan').hidden = !deposit;
+      showText('deposit-blocked', invalidIds.length ? 'Fix highlighted rows to see the deposit.' :
+        result.flagged.length ? 'Confirm the flagged rows to see the deposit.' : '');
+      if (!deposit) return;
+
+      byId('leave').textContent = formatCents(deposit.leaveCents);
+      byId('deposit').textContent = formatCents(deposit.depositCents);
+      showText('below-float', deposit.belowFloatCents ? `Below float by ${formatCents(deposit.belowFloatCents)}.` : '');
+      showText('remainder', deposit.remainderCents ?
+        `Pulls total ${formatCents(deposit.pulledCents)}; ${formatCents(deposit.remainderCents)} short of the exact deposit, so adjust by hand.` : '');
+
+      const pulls = new Map(deposit.pulls.map(({ id, pieces }) => [id, pieces]));
+      pullBody.replaceChildren();
+      for (const { id, label } of [...DENOMS].reverse()) {
+        const { pieces } = counted[id];
+        if (!pieces) continue;
+        const pull = pulls.get(id) ?? 0n;
+        const line = pullBody.insertRow();
+        const heading = document.createElement('th');
+        heading.scope = 'row';
+        heading.textContent = label;
+        line.append(heading);
+        for (const value of [pieces, pull, pieces - pull]) line.insertCell().textContent = integer.format(value);
+      }
+      byId('pulls').hidden = !pullBody.rows.length;
+    }
+
+    function render() {
+      result = compute(count, floatText, { expectedPlusFloat });
+      const { totalCents, coins, bills, invalidIds, flagged, expected } = result;
+      flaggedIds = new Set(flagged.map(({ id }) => id));
+      byId('total').textContent = formatCents(totalCents);
+      byId('pieces').textContent = `${integer.format(coins)} ${coins === 1n ? 'coin' : 'coins'} · ${integer.format(bills)} ${bills === 1n ? 'bill' : 'bills'}`;
+      showText('excluded', invalidIds.length ? exclusion(invalidIds.length) : '');
+
+      if (expectedInput !== document.activeElement) expectedInput.value = count.expected;
+      plusFloatInput.checked = expectedPlusFloat;
+      showText('banner-flagged', flagged.length ? `${flagged.length} ${flagged.length === 1 ? 'row needs' : 'rows need'} confirming` : '');
+      rows.forEach(renderRow);
+      renderIssues(result);
+      renderDeposit(result);
+      showMoneyError(expectedInput, expected.error, 'Expected cash');
+      const overShort = expected.overShortCents;
+      byId('over-short').className = overShort === 0n ? 'balanced' : 'difference';
+      const suffix = invalidIds.length ? ' (excludes invalid rows)' : flagged.length ? ' (unconfirmed rows)' : '';
+      const target = expected.targetCents === null ? '' : ` vs ${formatCents(expected.targetCents)}${expected.plusFloat ? ' expected incl. float' : ' expected'}`;
+      const overShortText = expected.needsFloat ? 'Enter the float to compare.' :
+        overShort === null ? '' : `${difference(overShort)}${target}${suffix}`;
+      showText('over-short', overShortText);
+      const banner = byId('banner-over-short');
+      banner.className = byId('over-short').className;
+      showText('banner-over-short', overShort === null ? '' : `${difference(overShort)}${target}${suffix}`);
+    }
+
+    function announce(prefix = '') {
+      clearTimeout(announceTimer);
+      const { totalCents, invalidIds, deposit } = result;
+      const excluded = invalidIds.length ? ` ${exclusion(invalidIds.length)}.` : '';
+      const depositText = deposit ? ` Deposit ${formatCents(deposit.depositCents)}.` : '';
+      byId('announce').textContent = `${prefix}Total ${formatCents(totalCents)}.${excluded}${depositText}`;
+    }
+
+    function update() {
+      save();
+      render();
+      clearTimeout(announceTimer);
+      announceTimer = setTimeout(announce, 800);
+    }
+
+    function focusAndSelect(input) {
+      input.focus();
+      input.select();
+    }
+
+    // Step order: rolls → loose/count on each row, then on to the next denomination.
+    // The amount field steps back into its own row, or forward to the next row.
+    function stepField(index, name, direction) {
+      const fields = rows[index].fields;
+      const order = rows.flatMap(row => [row.fields.rolls, row.fields.count].filter(Boolean));
+      const pos = order.indexOf(name === 'amount' ? fields.count : fields[name]);
+      if (name === 'amount') return direction < 0 ? fields.count : order[pos + 1] ?? floatInput;
+      return order[pos + direction] ?? (direction < 0 ? undefined : floatInput);
+    }
+
+    function navigate(event, index, name) {
+      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
+      const input = event.currentTarget;
+      const fields = rows[index].fields;
+      let target;
+      switch (event.key) {
+        case 'Enter': {
+          event.preventDefault();
+          const next = rows[index + 1]?.fields;
+          target = next ? next[name] ?? next.count : floatInput;
+          break;
+        }
+        case 'ArrowUp':
+          target = rows[index - 1]?.fields[name];
+          break;
+        case 'ArrowDown':
+          target = rows[index + 1]?.fields[name];
+          break;
+        case 'ArrowLeft':
+        case 'ArrowRight': {
+          const left = event.key === 'ArrowLeft';
+          const edge = left ? 0 : input.value.length;
+          const atEdge = input.selectionStart === edge && input.selectionEnd === edge;
+          const allSelected = input.selectionStart === 0 && input.selectionEnd === input.value.length;
+          if (!atEdge && !allSelected) return;
+          target = stepField(index, name, left ? -1 : 1);
+          break;
+        }
+        default:
+          return;
+      }
+      if (!target) return;
+      event.preventDefault();
+      focusAndSelect(target);
+    }
+
+    for (const [kind, title] of [['coin', 'Coins'], ['bill', 'Bills']]) {
+      const hasRolls = kind === 'coin';
+      const names = hasRolls ? ['rolls', 'count', 'amount'] : ['count', 'amount'];
+      const panel = document.createElement('div');
+      panel.className = `panel ${title.toLowerCase()}`;
+      panel.innerHTML = `<table aria-describedby="instructions"><caption>${title}</caption>
+        <thead><tr><th scope="col">Value</th>${hasRolls ? '<th scope="col">Rolls</th>' : ''}<th scope="col">${hasRolls ? 'Loose' : 'Count'}</th><th scope="col">Amount ($)</th></tr></thead>
+        <tbody></tbody></table>`;
+      const body = panel.querySelector('tbody');
+
+      for (const denom of DENOMS.filter(denom => denom.kind === kind)) {
+        const { id, label, roll } = denom;
+        const index = rows.length;
+        const fields = {};
+        rows.push({ denom, fields });
+        const line = body.insertRow();
+        const heading = document.createElement('th');
+        heading.scope = 'row';
+        heading.textContent = label;
+        line.append(heading);
+
+        for (const name of names) {
+          const input = document.createElement('input');
+          input.id = `${id}-${name}`;
+          input.type = 'text';
+          input.inputMode = name === 'amount' ? 'decimal' : 'numeric';
+          input.setAttribute('enterkeyhint', 'next');
+          input.autocomplete = 'off';
+          input.spellcheck = false;
+          input.maxLength = LIMITS[name];
+          input.placeholder = name === 'amount' ? '0.00' : '0';
+          const labels = { count: hasRolls ? 'loose count' : 'count', rolls: `rolls, ${roll} coins per roll`, amount: 'amount in dollars' };
+          input.setAttribute('aria-label', `${label} ${labels[name]}`);
+
+          input.addEventListener('input', () => {
+            dismissUndo();
+            const row = count.rows[id];
+            row[name] = input.value;
+            if (name !== 'rolls') row.anchor = name;
+            update();
+          });
+          input.addEventListener('keydown', event => navigate(event, index, name));
+          input.addEventListener('focus', () => showStepper(index, name));
+          input.addEventListener('blur', () => {
+            hideStepperSoon();
+            // Collapse a typed sum (40+40+12) to its total once you leave the field.
+            if (name === 'amount' || !input.value.includes('+')) return;
+            const parsed = parseCount(input.value);
+            if (parsed.error) return;
+            input.value = count.rows[id][name] = String(parsed.value);
+            update();
+          });
+          fields[name] = input;
+          line.insertCell().append(input);
+        }
+      }
+      byId('tables').append(panel);
+    }
+
+    floatInput.maxLength = expectedInput.maxLength = LIMITS.money;
+    floatInput.value = floatText;
+    floatInput.addEventListener('input', () => {
+      floatText = floatInput.value;
+      update();
+    });
+    plusFloatInput.addEventListener('change', () => {
+      expectedPlusFloat = plusFloatInput.checked;
+      update();
+    });
+    expectedInput.addEventListener('input', () => {
+      dismissUndo();
+      count.expected = expectedInput.value;
+      update();
+    });
+
+    byId('errors').addEventListener('click', event => {
+      const id = event.target.closest('button[data-confirm]')?.dataset.confirm;
+      if (!id) return;
+      count.confirmed[id] = String(result.rows[id].pieces);
+      update();
+      const next = byId('errors').querySelector('button[data-confirm]');
+      const row = rows.find(({ denom }) => denom.id === id);
+      (next ?? row.fields.count).focus();
+    });
+
+    // Touch toolbar: −1/+1/+5/+10 and Next, for the focused count or rolls field.
+    const stepper = byId('stepper');
+    const coarse = matchMedia('(pointer: coarse)');
+    let stepTarget = null;
+    let stepperTimer;
+
+    function showStepper(index, name) {
+      clearTimeout(stepperTimer);
+      if (!coarse.matches || name === 'amount') return hideStepper();
+      stepTarget = { index, name };
+      const { label, roll } = rows[index].denom;
+      byId('stepper-label').textContent = `${label} ${name === 'rolls' ? 'rolls' : roll ? 'loose' : 'count'}`;
+      stepper.hidden = false;
+      document.body.classList.add('stepping');
+    }
+
+    function hideStepper() {
+      stepTarget = null;
+      stepper.hidden = true;
+      document.body.classList.remove('stepping');
+    }
+
+    function hideStepperSoon() {
+      clearTimeout(stepperTimer);
+      stepperTimer = setTimeout(() => { if (!stepper.contains(document.activeElement)) hideStepper(); }, 150);
+    }
+
+    // Keep focus (and the phone keyboard) on the field while tapping the toolbar.
+    stepper.addEventListener('pointerdown', event => { if (event.target.closest('button')) event.preventDefault(); });
+    stepper.addEventListener('click', event => {
+      const button = event.target.closest('button');
+      if (!button || !stepTarget) return;
+      const { index, name } = stepTarget;
+      if (button.id === 'stepper-next') {
+        const target = stepField(index, name, 1);
+        if (target) focusAndSelect(target);
+        return;
+      }
+      const { denom, fields } = rows[index];
+      const state = count.rows[denom.id];
+      const row = result.rows[denom.id];
+      const parsed = parseCount(state[name]).value ?? 0n;
+      const base = name === 'rolls' || !row.ok ? parsed : row.loose;
+      const next = base + BigInt(button.dataset.step);
+      dismissUndo();
+      state[name] = String(next < 0n ? 0n : next);
+      if (name !== 'rolls') state.anchor = 'count';
+      fields[name].value = state[name];
+      update();
+      if (document.activeElement !== fields[name]) fields[name].focus();
+    });
+
+    const firstCount = rows[0].fields.count;
+    const toast = byId('toast');
+    const undoButton = byId('undo');
+
+    function dismissUndo() {
+      if (!undoSnapshot) return;
+      clearTimeout(undoTimer);
+      undoSnapshot = null;
+      if (document.activeElement === undoButton) firstCount.focus();
+      toast.hidden = true;
+    }
+
+    function replaceCount(next, message) {
+      // End the current edit before syncing the count back to its inputs.
+      if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+      count = next;
+      save();
+      render();
+      firstCount.focus();
+      announce(message);
+    }
+
+    byId('new-count').addEventListener('click', () => {
+      const hasEntries = count.expected || Object.values(count.rows).some(row => row.count || row.rolls || row.amount);
+      if (undoSnapshot || !hasEntries) {
+        firstCount.focus();
+        return;
+      }
+      undoSnapshot = count;
+      toast.hidden = false;
+      replaceCount(emptyCount(), 'Count cleared. Undo available. ');
+      undoTimer = setTimeout(dismissUndo, 5000);
+    });
+
+    undoButton.addEventListener('click', () => {
+      if (!undoSnapshot) return;
+      replaceCount(undoSnapshot, 'Count restored. ');
+      dismissUndo();
+    });
+
+    function summaryText() {
+      const now = new Date();
+      const pad = number => String(number).padStart(2, '0');
+      const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+      const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      const lines = [`Register count — ${date} ${time}`];
+      const { totalCents, invalidIds, flagged, float, deposit, expected } = result;
+      for (const { id, label, roll } of DENOMS) {
+        const row = result.rows[id];
+        if (!row.ok || !row.pieces) continue;
+        const rolls = roll ? row.rolledPieces / roll : 0n;
+        const detail = rolls ? `${row.loose} loose + ${rolls} ${rolls === 1n ? 'roll' : 'rolls'} = ` : '';
+        lines.push(`${label}: ${detail}${row.pieces} → ${formatCents(row.cents)}`);
+      }
+      const excluded = invalidIds.length ? ` (${exclusion(invalidIds.length).toLowerCase()})` : '';
+      lines.push(`Total: ${formatCents(totalCents)}${excluded}`);
+      for (const { text } of flagged) lines.push(`Unconfirmed — ${text}`);
+
+      const floatLabel = float.error ? 'Float: invalid' : `Float: ${formatCents(float.cents)}`;
+      if (deposit) {
+        lines.push(`${floatLabel} · Leave: ${formatCents(deposit.leaveCents)} · Deposit: ${formatCents(deposit.depositCents)}`);
+        if (deposit.belowFloatCents) lines.push(byId('below-float').textContent);
+        if (deposit.pulls.length) {
+          const labels = new Map(DENOMS.map(({ id, label }) => [id, label]));
+          lines.push(`Pull: ${deposit.pulls.map(({ id, pieces }) => `${labels.get(id)} ×${pieces}`).join(', ')}`);
+        }
+        if (deposit.remainderCents) lines.push(byId('remainder').textContent);
+      } else {
+        lines.push(`${floatLabel} · Deposit unavailable`);
+      }
+      if (expected.cents !== null) {
+        const plus = expected.plusFloat ? ' + float' : '';
+        lines.push(`Expected: ${formatCents(expected.cents)}${plus} · ${byId('over-short').textContent}`);
+      }
+      return lines.join('\n');
+    }
+
+    async function copyText(value) {
+      try {
+        await navigator.clipboard.writeText(value);
+        return true;
+      } catch {
+        const fallback = document.createElement('textarea');
+        fallback.value = value;
+        fallback.className = 'visually-hidden';
+        fallback.tabIndex = -1;
+        fallback.readOnly = true;
+        const previousFocus = document.activeElement;
+        document.body.append(fallback);
+        try {
+          fallback.focus({ preventScroll: true });
+          fallback.select();
+          return document.execCommand('copy');
+        } catch {
+          return false;
+        } finally {
+          fallback.remove();
+          previousFocus.focus();
+        }
+      }
+    }
+
+    copyButton.addEventListener('click', async () => {
+      const copied = await copyText(summaryText());
+      clearTimeout(copyTimer);
+      copyButton.textContent = copied ? 'Copied' : 'Copy failed';
+      copyTimer = setTimeout(() => { copyButton.textContent = 'Copy summary'; }, 2000);
+    });
+
+    render();
+    byId('counter').hidden = false;
+    byId('unsupported').hidden = true;
+  }
+</script>
+</body>
+</html>
