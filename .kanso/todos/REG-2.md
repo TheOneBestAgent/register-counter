@@ -2,12 +2,12 @@
 ref: REG-2
 parent: REG-1
 title: "Deposit planner suggests an exact pull when one exists"
-status: doing
+status: review
 priority: high
 labels: [web, bug]
 links: [branch fix/first-batch]
 created: 2026-12-10T21:48:22Z
-updated: 2026-12-10T21:53:50Z
+updated: 2026-12-10T21:56:26Z
 ---
 
 Bug at index.html:283: the planner misses exact pulls and reports a false shortfall.
