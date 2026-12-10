@@ -542,3 +542,33 @@ test('fallback reload retains ancestry for a delayed collision event after furth
   assert.equal(restored.get('storage-conflict').hidden, false);
   assert.equal(restored.get('total').textContent, '$1.00');
 });
+
+for (const [field, delta, row] of [['b100-count', '1', 'b100'], ['c1-rolls', '-1', 'c1']]) {
+  test(`stepper preserves invalid ${field} and its saved snapshot`, () => {
+    for (const invalid of ['1' + '0'.repeat(24), 'bad', '-1', '1.5']) {
+      const ui = app(); ui.enter('b1-count', '2'); ui.enter(field, invalid);
+      const saved = [...ui.storage]; const draft = [...ui.session];
+      const warning = ui.get(`err-${row}`).textContent;
+      const amount = ui.get(`${row}-amount`).value;
+      ui.step(field, delta);
+      assert.equal(ui.get(field).value, invalid);
+      assert.equal(ui.get(field).attributes['aria-invalid'], 'true');
+      assert.equal(ui.get(`err-${row}`).textContent, warning);
+      assert.equal(ui.get(`${row}-amount`).value, amount);
+      assert.equal(ui.get('total').textContent, '$2.00');
+      assert.deepEqual([...ui.storage], saved);
+      assert.deepEqual([...ui.session], draft);
+    }
+  });
+}
+test('stepper treats blank as zero and uses valid Amount-derived Loose despite stale invalid count', () => {
+  const ui = app(); ui.step('b100-count');
+  assert.equal(ui.get('b100-count').value, '1');
+  assert.equal(ui.get('total').textContent, '$100.00');
+  ui.step('c1-rolls'); assert.equal(ui.get('c1-rolls').value, '1');
+  ui.enter('c5-count', 'bad'); ui.enter('c5-amount', '.10');
+  ui.step('c5-count');
+  assert.equal(ui.get('c5-count').value, '3');
+  assert.equal(ui.get('c5-amount').value, '0.15');
+  assert.equal(ui.get('c5-count').attributes['aria-invalid'], undefined);
+});

@@ -997,8 +997,10 @@
       // A derived Loose field must not replace an invalid Amount entry.
       // Editing or clearing Amount remains available.
       if (name === 'count' && state.anchor === 'amount' && !row.ok) return;
-      const parsed = parseCount(state[name]).value ?? 0n;
-      const base = name === 'rolls' || !row.ok ? parsed : row.loose;
+      // Invalid entries must be corrected by typing, never replaced with zero.
+      const parsed = name === 'count' && state.anchor === 'amount' ? { value: row.loose } : parseCount(state[name]);
+      if (parsed.error) return;
+      const base = name === 'rolls' || !row.ok ? parsed.value : row.loose;
       const next = base + BigInt(button.dataset.step);
       if (next > MAX_COUNT) return;
       dismissUndo();
