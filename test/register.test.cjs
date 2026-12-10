@@ -22,7 +22,7 @@ function pulls(plan) { return Object.fromEntries(plan.pulls.map(p => [p.id, p.pi
 // It deliberately has no copy of the application math or state transitions.
 function app(storage = new Map(), options = {}) {
   const elements = new Map();
-  const document = { activeElement: null };
+  const document = { activeElement: null, addEventListener() {} };
   class Element {
     constructor(tag = 'div') {
       this.tagName = tag; this.children = []; this.value = ''; this.hidden = false;
@@ -35,6 +35,8 @@ function app(storage = new Map(), options = {}) {
     get id() { return this._id; }
     set innerHTML(value) { this.tbody = new Element('tbody'); this.append(this.tbody); }
     querySelector(selector) { return selector === 'tbody' ? this.tbody : null; }
+    scrollIntoView() {}
+    getAttribute(key) { return this.attributes[key]; }
     get rows() { return this.children; }
     append(child) { child.parent = this; this.children.push(child); }
     replaceChildren() { this.children = []; }
@@ -59,7 +61,9 @@ function app(storage = new Map(), options = {}) {
     contains(element) { return element === this || this.children.some(child => child.contains(element)); }
   }
   for (const match of html.matchAll(/\bid="([^"]+)"/g)) {
-    const element = new Element(); element.id = match[1];
+    const start = html.lastIndexOf('<', match.index);
+    const tag = html.slice(start + 1).match(/^\w+/)?.[0];
+    const element = new Element(tag); element.id = match[1];
   }
   elements.get('pulls').tBodies = [new Element('tbody')];
   document.body = new Element('body');
@@ -67,14 +71,16 @@ function app(storage = new Map(), options = {}) {
   document.createElement = tag => new Element(tag);
   const windowListeners = {};
   const session = options.session ?? new Map();
+  const timers = new Map(); let timerId = 0;
   const context = vm.createContext({ navigator: { locks: options.locks },
     sessionStorage: { getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value), removeItem: key => session.delete(key) },
     addEventListener: (type, handler) => { windowListeners[type] = handler; }, document, HTMLInputElement: Element, supportsBigInt: true,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
-    matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
+    matchMedia: () => ({ matches: true }), setTimeout: (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; }, clearTimeout: id => timers.delete(id) });
   vm.runInContext(script('model'), context);
   vm.runInContext(script('ui'), context);
-  return { storage, session, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
+  return { storage, session, active: () => document.activeElement,
+    advance(ms) { for (const [id, timer] of [...timers]) { if (!timers.has(id)) continue; if (timer.delay <= ms) { timers.delete(id); timer.fn(); } else timer.delay -= ms; } }, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
       elements.get(id).focus();
@@ -571,4 +577,71 @@ test('stepper treats blank as zero and uses valid Amount-derived Loose despite s
   assert.equal(ui.get('c5-count').value, '3');
   assert.equal(ui.get('c5-amount').value, '0.15');
   assert.equal(ui.get('c5-count').attributes['aria-invalid'], undefined);
+});
+
+
+test('DAR-14 invalid jump selects the offending field and inline message is adjacent', () => {
+  const ui = app(); ui.enter('c25-rolls', '4x');
+  ui.get('excluded').fire('click');
+  assert.equal(ui.active().id, 'c25-rolls');
+  assert.equal(ui.active().selectionEnd, 2);
+  assert.equal(ui.get('err-c25').parent.tagName, 'tr');
+  const message = ui.get('err-c25').parent;
+  assert.ok(message.parent.children[message.parent.children.indexOf(message) - 1].contains(ui.get('c25-rolls')));
+});
+test('DAR-14 Review and confirmation transfer focus through remaining flagged rows', () => {
+  const ui = app(); ui.enter('c1-count', '9999'); ui.enter('c5-count', '9999');
+  ui.get('banner-flagged').fire('click'); assert.equal(ui.active().id, 'confirm-c1');
+  ui.get('tables').fire('click', { target: ui.get('confirm-c1') });
+  assert.equal(ui.active().id, 'confirm-c5');
+  ui.get('tables').fire('click', { target: ui.get('confirm-c5') });
+  assert.equal(ui.active().id, 'c5-count');
+  assert.equal(ui.get('banner-flagged').hidden, true);
+});
+test('DAR-17 Escape clears the entire row and undo preserves unrelated later edits', () => {
+  const ui = app(); ui.enter('c1-rolls', '2'); ui.enter('c1-count', '9999');
+  ui.get('tables').fire('click', { target: ui.get('confirm-c1') });
+  ui.get('c1-amount').focus(); ui.get('c1-amount').fire('keydown', { key: 'Escape' });
+  assert.equal(ui.get('c1-rolls').value, ''); assert.equal(ui.get('c1-count').value, '');
+  assert.equal(ui.get('c1-amount').value, '0.00');
+  ui.enter('b5-count', '3'); assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('c1-rolls').value, '2'); assert.equal(ui.get('c1-count').value, '9999');
+  assert.equal(ui.get('b5-count').value, '3'); assert.equal(ui.get('banner-flagged').hidden, true);
+  assert.equal(app(ui.storage).get('b5-count').value, '3');
+});
+test('DAR-17 touch Clear row uses the save conflict path and latest clear replaces Undo', () => {
+  const ui = app(); ui.enter('b5-count', '2'); ui.enter('b1-count', '3');
+  ui.get('stepper').fire('click', { target: ui.get('stepper-clear') });
+  assert.equal(app(ui.storage).get('b1-count').value, '');
+  ui.get('b5-count').focus(); ui.get('b5-count').fire('keydown', { key: 'Escape' });
+  ui.get('undo').fire('click'); assert.equal(ui.get('b5-count').value, '2');
+  assert.equal(ui.get('b1-count').value, '');
+  const other = app(ui.storage); other.enter('b20-count', '1');
+  ui.get('b5-count').fire('keydown', { key: 'Escape' });
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(app(ui.storage).get('b5-count').value, '2');
+});
+test('DAR-17 New count Undo remains available after typing', () => {
+  const ui = app(); ui.enter('b20-count', '2'); ui.get('new-count').fire('click');
+  ui.enter('b5-count', '1'); assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click'); assert.equal(ui.get('b20-count').value, '2');
+});
+
+test('DAR-17 Undo expires at ten seconds and unrelated input does not cancel it', () => {
+  const ui = app(); ui.enter('b5-count', '2'); ui.get('b5-count').fire('keydown', { key: 'Escape' });
+  ui.advance(9000); ui.enter('b1-count', '3'); assert.equal(ui.get('toast').hidden, false);
+  ui.advance(1000); assert.equal(ui.get('toast').hidden, true);
+  ui.get('undo').fire('click'); assert.equal(ui.get('b5-count').value, '');
+});
+test('DAR-14 last disappearing jump transfers focus back to its field', () => {
+  const ui = app(); ui.enter('c25-rolls', '4x'); ui.get('excluded').focus();
+  ui.get('c25-rolls').value = '4'; ui.get('c25-rolls').fire('input');
+  assert.equal(ui.active().id, 'c25-rolls'); assert.equal(ui.get('excluded').hidden, true);
+});
+test('DAR-13 one debounced polite announcement includes comparison and first row error', () => {
+  const ui = app(); ui.enter('b5-count', '2'); ui.enter('expected', '12'); ui.advance(800);
+  assert.match(ui.get('announce').textContent, /Total \$10.00.*Short \$2.00 vs \$12.00 expected/);
+  ui.enter('c25-rolls', '4x'); ui.advance(800);
+  assert.match(ui.get('announce').textContent, /Excludes 1 invalid row.*25¢ rolls/);
 });
