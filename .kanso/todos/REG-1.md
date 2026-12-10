@@ -1,12 +1,13 @@
 ---
 ref: REG-1
 title: "Register Counter first batch: three bug fixes and cash-math tests"
-status: doing
+status: done
 priority: high
 labels: [web, bug, test]
 links: [branch fix/first-batch]
 created: 2026-12-10T21:48:22Z
-updated: 2026-12-10T21:48:22Z
+updated: 2026-12-10T22:00:47Z
+completed: 2026-12-10T22:00:47Z
 ---
 
 Approved by the owner. Built by Web Engineer on branch `fix/first-batch` (workspace fix-first-batch), then Reviewer, then QA & Release. Nobody merges to main; the owner decides.
