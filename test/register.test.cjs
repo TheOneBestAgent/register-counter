@@ -65,12 +65,13 @@ function app(storage = new Map()) {
   document.body = new Element('body');
   document.getElementById = id => elements.get(id);
   document.createElement = tag => new Element(tag);
-  const context = vm.createContext({ document, HTMLInputElement: Element, supportsBigInt: true,
+  const windowListeners = {};
+  const context = vm.createContext({ addEventListener: (type, handler) => { windowListeners[type] = handler; }, document, HTMLInputElement: Element, supportsBigInt: true,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(script('model'), context);
   vm.runInContext(script('ui'), context);
-  return { storage, get: id => elements.get(id),
+  return { storage, storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
       elements.get(id).focus();
@@ -263,4 +264,133 @@ test('large-count impossible search is bounded by denominations, not cash total'
   const result = M.compute(counted(entries), '0');
   const p = M.planDeposit(result.rows, result.totalCents, 1n);
   assert.equal(p.remainderCents, 4n); checkPull(p, result.rows);
+});
+
+test('all count paths share an exact numeric limit and restore never clips', () => {
+  const max = 999999999999999999999999n;
+  assert.equal(M.parseCount(String(max)).value, max);
+  assert.ok(M.parseCount(String(max + 1n)).error);
+  assert.ok(M.parseCount(`${max}+1`).error);
+  const saved = counted({ c1: max + 1n }); saved.rows.c1.rolls = String(max + 1n);
+  const restored = M.normalizeCount(saved);
+  assert.equal(restored.rows.c1.count, String(max + 1n));
+  assert.equal(restored.rows.c1.rolls, String(max + 1n));
+  assert.equal(M.compute(restored, '0').rows.c1.ok, false);
+  const amount = counted({}); Object.assign(amount.rows.c1, { anchor: 'amount', amount: '10000000000000000000000.00' });
+  assert.equal(M.compute(amount, '0').rows.c1.ok, false);
+  const ui = app(); ui.enter('c1-rolls', String(max)); ui.step('c1-rolls');
+  assert.equal(ui.get('c1-rolls').value, String(max));
+  assert.equal(app(ui.storage).get('c1-rolls').value, String(max));
+  ui.step('c1-rolls', '-1'); assert.equal(ui.get('c1-rolls').value, String(max - 1n));
+});
+
+test('POS verdict stays pending for invalid rows and resumes balanced, over or short', () => {
+  const count = counted({ b20: 1, b10: '-1' }); count.expected = '20';
+  assert.equal(M.compute(count, '0').expected.overShortCents, null);
+  assert.equal(M.compute(count, '0').expected.pendingRows, 1);
+  const ui = app(); ui.enter('b20-count', '1'); ui.enter('b10-count', '-1'); ui.enter('expected', '20');
+  for (const id of ['over-short', 'banner-over-short']) {
+    assert.match(ui.get(id).textContent, /Pending: fix 1 invalid row/);
+    assert.doesNotMatch(ui.get(id).textContent, /Balanced|Over |Short /);
+  }
+  for (const plus of [false, true]) {
+    count.rows.b10.count = '0'; count.expected = plus ? '10' : '20';
+    assert.equal(M.compute(count, '10', { expectedPlusFloat: plus }).expected.overShortCents, 0n);
+    count.rows.b1.count = '1';
+    assert.equal(M.compute(count, '10', { expectedPlusFloat: plus }).expected.overShortCents, 100n);
+    count.rows.b1.count = '0'; count.rows.b20.count = '0';
+    assert.equal(M.compute(count, '10', { expectedPlusFloat: plus }).expected.overShortCents, -2000n);
+    count.rows.b20.count = '1';
+  }
+});
+
+test('confirmation binds exact rolls and loose, survives reload, rejects old piece-only confirmation', () => {
+  const count = counted({}); Object.assign(count.rows.c1, { anchor: 'amount', amount: '30', rolls: '60' });
+  const row = M.compute(count, '0').rows.c1;
+  count.confirmed.c1 = M.confirmationKey(row);
+  assert.equal(M.compute(M.normalizeCount(count), '0').flagged.length, 0);
+  count.rows.c1.rolls = '0'; assert.equal(M.compute(count, '0').flagged.length, 1);
+  count.confirmed.c1 = '3000'; assert.equal(M.compute(M.normalizeCount(count), '0').flagged.length, 1);
+  count.rows.c1.rolls = '60'; assert.equal(M.compute(M.normalizeCount(count), '0').flagged.length, 1);
+});
+
+test('revision comparison distinguishes clean sync from a conflicting local edit', () => {
+  assert.equal(M.revisionAction(2, 2, false), 'unchanged');
+  assert.equal(M.revisionAction(2, 2, true), 'unchanged');
+  assert.equal(M.revisionAction(2, 3, false), 'sync');
+  assert.equal(M.revisionAction(2, 3, true), 'conflict');
+  assert.equal(M.revisionAction(3, 0, true), 'conflict');
+});
+test('clean storage sync loads the whole atomic snapshot without losing counts', () => {
+  const a = app(); const b = app(a.storage);
+  a.enter('b20-count', '2'); a.enter('float', '12');
+  a.get('expected-plus-float').checked = true; a.get('expected-plus-float').fire('change');
+  b.storageEvent(); assert.equal(b.get('total').textContent, '$40.00');
+  assert.equal(b.get('float').value, '12'); assert.equal(b.get('expected-plus-float').checked, true);
+  b.enter('b1-count', '1'); a.storageEvent();
+  assert.equal(a.get('total').textContent, '$41.00');
+  assert.equal(app(a.storage).get('total').textContent, '$41.00');
+  assert.equal(a.storage.size, 1);
+});
+test('pre-save conflict and delayed storage event preserve mine until either explicit choice', () => {
+  for (const choice of ['load-theirs', 'keep-mine']) {
+    const a = app(); const b = app(a.storage);
+    a.enter('b20-count', '2'); b.enter('b1-count', '1');
+    assert.equal(b.get('storage-conflict').hidden, false);
+    assert.equal(app(a.storage).get('total').textContent, '$40.00');
+    b.storageEvent(); assert.equal(b.get('total').textContent, '$1.00');
+    b.get(choice).fire('click');
+    const total = choice === 'load-theirs' ? '$40.00' : '$1.00';
+    assert.equal(b.get('total').textContent, total);
+    assert.equal(app(a.storage).get('total').textContent, total);
+    assert.equal(b.get('storage-conflict').hidden, true);
+  }
+});
+test('legacy data migrates as one snapshot, preserving long invalid input', () => {
+  const old = counted({ c1: '1000000000000000000000000' });
+  const storage = new Map([['register-counter:count', JSON.stringify(old)], ['register-counter:float', ''], ['register-counter:expected-plus-float', 'true']]);
+  const ui = app(storage); assert.equal(ui.get('c1-count').value, old.rows.c1.count);
+  assert.equal(ui.get('c1-count').attributes['aria-invalid'], 'true');
+  ui.enter('b1-count', '2');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 1); assert.equal(saved.floatText, ''); assert.equal(saved.expectedPlusFloat, true);
+  assert.equal(app(storage).get('c1-count').value, old.rows.c1.count);
+});
+test('unavailable storage keeps edits usable and warns, then detects conflict on recovery', () => {
+  const storage = new Map(); const a = app(storage); const b = app(storage);
+  const set = storage.set.bind(storage);
+  storage.set = () => { throw new Error('quota'); };
+  a.enter('b20-count', '2'); assert.equal(a.get('total').textContent, '$40.00');
+  assert.equal(a.get('storage-notice').hidden, false);
+  storage.set = set; b.enter('b1-count', '1'); a.storageEvent();
+  assert.equal(a.get('storage-conflict').hidden, false);
+  assert.equal(a.get('total').textContent, '$40.00');
+  a.get('keep-mine').fire('click'); assert.equal(app(storage).get('total').textContent, '$40.00');
+  storage.get = () => { throw new Error('denied'); };
+  const denied = app(storage); denied.enter('b1-count', '3');
+  assert.equal(denied.get('storage-notice').hidden, false); assert.equal(denied.get('total').textContent, '$3.00');
+});
+
+test('overflow drafts remain invalid across input, save and reload without truncation', () => {
+  let ui = app(); const overflow = '1000000000000000000000000';
+  ui.enter('c1-count', overflow);
+  assert.equal(ui.get('c1-count').attributes['aria-invalid'], 'true');
+  ui = app(ui.storage); assert.equal(ui.get('c1-count').value, overflow);
+  assert.equal(ui.get('c1-count').attributes['aria-invalid'], 'true');
+  ui.enter('c1-count', '999999999999999999999999');
+  assert.equal(ui.get('c1-count').attributes['aria-invalid'], undefined);
+  ui.enter('c1-rolls', '999999999999'); ui.step('c1-rolls');
+  ui = app(ui.storage); assert.equal(ui.get('c1-rolls').value, '1000000000000');
+  ui.enter('c1-rolls', '0'); ui.enter('c1-amount', '10000000000000000000000.00');
+  assert.equal(ui.get('c1-amount').attributes['aria-invalid'], 'true');
+  assert.equal(app(ui.storage).get('c1-amount').value, '10000000000000000000000.00');
+});
+test('stale storage payloads cannot roll back a newer local save, and unrelated storage is ignored', () => {
+  const ui = app(); ui.enter('b20-count', '2');
+  const first = ui.storage.get('register-counter:state'); ui.enter('b1-count', '1');
+  ui.storageEvent({ key: 'register-counter:state', newValue: first });
+  assert.equal(ui.get('total').textContent, '$41.00');
+  ui.storageEvent({ key: 'unrelated' });
+  assert.equal(ui.get('total').textContent, '$41.00');
+  assert.equal(ui.get('storage-conflict').hidden, true);
 });

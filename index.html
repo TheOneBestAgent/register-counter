@@ -102,6 +102,11 @@
       <p id="banner-flagged" hidden></p>
       <p id="banner-over-short" hidden></p>
     </section>
+    <div class="panel warning" id="storage-conflict" role="alert" hidden>
+      <p>Counts changed in another tab</p>
+      <button type="button" id="load-theirs">Load theirs</button>
+      <button type="button" id="keep-mine">Keep mine</button>
+    </div>
     <p class="hint" id="storage-notice" hidden>Autosave is unavailable in this browser. Don't close this tab until you're done.</p>
     <p class="hint" id="instructions">Type a count or an amount on any row. Rolls add to the row. If you typed an amount, it stays fixed when you change rolls, and the loose count adjusts. You can type sums like 40+40+12 in any count. Enter moves down the column. Left and right arrows step through rolls, then loose coins, then on to the next denomination.</p>
     <div class="tables" id="tables"></div>
@@ -167,7 +172,8 @@
       { id: 'b50', cents: 5000n, kind: 'bill', label: '$50', maxLoose: 50n },
       { id: 'b100', cents: 10000n, kind: 'bill', label: '$100', maxLoose: 50n }
     ];
-    const LIMITS = { count: 24, rolls: 12, amount: 13, money: 13 };
+    // One numeric ceiling for loose counts and rolls, regardless of entry path.
+    const MAX_COUNT = 999999999999999999999999n;
     const SANITY = { maxRolls: 40n };
     const largestFirst = [...DENOMS].reverse();
     const integer = new Intl.NumberFormat('en-US');
@@ -182,7 +188,8 @@
       if (!parts.every(part => wholeNumber.test(part))) {
         return { error: 'must be a whole number of zero or more (sums like 20+15 work too).' };
       }
-      return { value: parts.reduce((sum, part) => sum + BigInt(part.replace(/,/g, '')), 0n) };
+      const total = parts.reduce((sum, part) => sum + BigInt(part.replace(/,/g, '')), 0n);
+      return total > MAX_COUNT ? { error: 'must be at most ' + MAX_COUNT + '.' } : { value: total };
     }
 
     function parseAmount(text) {
@@ -217,17 +224,17 @@
     function normalizeCount(value) {
       const clean = emptyCount();
       if (!record(value) || value.v !== 1 || !record(value.rows)) return clean;
-      if (typeof value.expected === 'string') clean.expected = value.expected.slice(0, LIMITS.money);
+      if (typeof value.expected === 'string') clean.expected = value.expected;
       if (record(value.confirmed)) {
         for (const { id } of DENOMS) {
-          if (typeof value.confirmed[id] === 'string' && /^\d+$/.test(value.confirmed[id])) clean.confirmed[id] = value.confirmed[id];
+          if (typeof value.confirmed[id] === 'string' && /^\d+:\d+$/.test(value.confirmed[id])) clean.confirmed[id] = value.confirmed[id];
         }
       }
       for (const { id } of DENOMS) {
         const row = value.rows[id];
         if (!record(row)) continue;
         for (const field of ['count', 'rolls', 'amount']) {
-          if (typeof row[field] === 'string') clean.rows[id][field] = row[field].slice(0, LIMITS[field]);
+          if (typeof row[field] === 'string') clean.rows[id][field] = row[field];
         }
         if (row.anchor === 'amount') clean.rows[id].anchor = 'amount';
       }
@@ -265,6 +272,7 @@
         loose = count.value;
       }
 
+      if (loose > MAX_COUNT) return invalid(row.anchor, `${label} loose count must be at most ${MAX_COUNT}.`);
       const pieces = loose + rolledPieces;
       const cents = pieces * denom.cents;
       const blank = pieces === 0n && !row[row.anchor].trim() && !(roll && row.rolls.trim());
@@ -389,6 +397,14 @@
       return { leaveCents, depositCents, belowFloatCents, pulls, pulledCents: depositCents - remainderCents, remainderCents };
     }
 
+    function revisionAction(loadedRevision, savedRevision, dirty) {
+      return loadedRevision === savedRevision ? 'unchanged' : dirty ? 'conflict' : 'sync';
+    }
+
+    function confirmationKey(row) {
+      return `${row.rolledPieces}:${row.loose}`;
+    }
+
     function compute(count, floatText, { expectedPlusFloat = false } = {}) {
       const rows = {};
       const invalidIds = [];
@@ -408,9 +424,9 @@
         if (roll) coins += row.pieces;
         else bills += row.pieces;
         // Unusually high rows count toward the total but hold the deposit until confirmed.
-        // A confirmation is tied to the piece count, so changing the row asks again.
+        // A confirmation is tied to both rolled and loose counts.
         const rolls = roll ? row.rolledPieces / roll : 0n;
-        if ((row.loose > denom.maxLoose || rolls > SANITY.maxRolls) && count.confirmed?.[id] !== String(row.pieces)) {
+        if ((row.loose > denom.maxLoose || rolls > SANITY.maxRolls) && count.confirmed?.[id] !== confirmationKey(row)) {
           const what = rolls > SANITY.maxRolls ? `${integer.format(rolls)} rolls` : `${integer.format(row.loose)} ${roll ? 'loose' : 'bills'}`;
           flagged.push({ id, text: `${label}: ${what} (${formatCents(row.cents)}) is unusually high.` });
         }
@@ -428,14 +444,15 @@
         plusFloat: expectedPlusFloat,
         needsFloat,
         targetCents,
-        overShortCents: targetCents === null ? null : totalCents - targetCents
+        pendingRows: invalidIds.length,
+        overShortCents: targetCents === null || invalidIds.length ? null : totalCents - targetCents
       };
       const deposit = float.error || invalidIds.length || flagged.length ? null : planDeposit(rows, totalCents, float.cents);
       return { rows, totalCents, coins, bills, invalidIds, flagged, float, deposit, expected };
     }
 
     globalThis.RegisterModel = {
-      DENOMS, SANITY, LIMITS, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, compute, planDeposit
+      DENOMS, SANITY, MAX_COUNT, revisionAction, confirmationKey, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, compute, planDeposit
     };
   })();
 </script>
@@ -443,8 +460,9 @@
   'use strict';
 
   if (supportsBigInt && globalThis.RegisterModel) {
-    const { DENOMS, LIMITS, emptyCount, normalizeCount, compute, formatCents, parseCount } = RegisterModel;
+    const { DENOMS, MAX_COUNT, revisionAction, confirmationKey, emptyCount, normalizeCount, compute, formatCents, parseCount } = RegisterModel;
     const byId = id => document.getElementById(id);
+    const stateKey = 'register-counter:state';
     const countKey = 'register-counter:count';
     const floatKey = 'register-counter:float';
     const plusFloatKey = 'register-counter:expected-plus-float';
@@ -464,31 +482,89 @@
     let undoSnapshot;
     let copyTimer;
 
-    try {
-      const savedCount = localStorage.getItem(countKey);
-      const savedFloat = localStorage.getItem(floatKey);
-      if (savedFloat !== null) floatText = savedFloat.slice(0, LIMITS.money);
-      expectedPlusFloat = localStorage.getItem(plusFloatKey) === 'true';
-      if (savedCount !== null) {
-        try {
-          count = normalizeCount(JSON.parse(savedCount));
-        } catch {
-          count = emptyCount();
+    let loadedRevision = 0;
+    let dirty = false;
+    let applying = false;
+
+    // Count, float and POS mode are one atomic localStorage write. Old keys are
+    // read only for migration; a new snapshot always takes precedence.
+    function readSnapshot() {
+      const raw = localStorage.getItem(stateKey);
+      if (raw !== null) {
+        const saved = JSON.parse(raw);
+        if (!saved || saved.v !== 1 || !Number.isSafeInteger(saved.revision) || saved.revision < 1 ||
+            typeof saved.floatText !== 'string' || typeof saved.expectedPlusFloat !== 'boolean') {
+          throw new Error('Invalid saved snapshot');
         }
+        return { ...saved, count: normalizeCount(saved.count) };
       }
-    } catch {
+      let legacyCount;
+      try { legacyCount = JSON.parse(localStorage.getItem(countKey)); } catch { /* Empty legacy count. */ }
+      return { revision: 0, count: normalizeCount(legacyCount),
+        floatText: localStorage.getItem(floatKey) ?? '300.00',
+        expectedPlusFloat: localStorage.getItem(plusFloatKey) === 'true' };
+    }
+
+    function assignSnapshot(saved) {
+      count = saved.count;
+      floatText = saved.floatText;
+      expectedPlusFloat = saved.expectedPlusFloat;
+      loadedRevision = saved.revision;
+      dirty = false;
+      byId('storage-conflict').hidden = true;
+    }
+
+    try { assignSnapshot(readSnapshot()); } catch {
       byId('storage-notice').hidden = false;
     }
 
-    function save() {
+    function loadSnapshot(saved) {
+      applying = true;
       try {
-        localStorage.setItem(countKey, JSON.stringify(count));
-        localStorage.setItem(floatKey, floatText);
-        localStorage.setItem(plusFloatKey, String(expectedPlusFloat));
+        // Blur may collapse a sum; suppress its save while replacing the state.
+        dismissUndo();
+        if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+        assignSnapshot(saved);
+        floatInput.value = floatText;
+        render();
+      } finally { applying = false; }
+    }
+
+    function save(force = false) {
+      dirty = true;
+      try {
+        const saved = readSnapshot();
+        if (!force && revisionAction(loadedRevision, saved.revision, dirty) === 'conflict') {
+          byId('storage-conflict').hidden = false;
+          return;
+        }
+        const revision = saved.revision + 1;
+        if (!Number.isSafeInteger(revision)) throw new Error('Revision limit');
+        localStorage.setItem(stateKey, JSON.stringify({ v: 1, revision, count, floatText, expectedPlusFloat }));
+        loadedRevision = revision;
+        dirty = false;
+        byId('storage-conflict').hidden = true;
+        byId('storage-notice').hidden = true;
       } catch {
         byId('storage-notice').hidden = false;
       }
     }
+
+    addEventListener('storage', event => {
+      if (event.key !== null && event.key !== stateKey && ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
+      try {
+        if (event.storageArea && event.storageArea !== localStorage) return;
+        // Read current storage rather than a potentially delayed event payload.
+        const saved = readSnapshot();
+        const action = revisionAction(loadedRevision, saved.revision, dirty);
+        if (action === 'conflict') byId('storage-conflict').hidden = false;
+        else if (action === 'sync') loadSnapshot(saved);
+      } catch { byId('storage-notice').hidden = false; }
+    });
+    byId('load-theirs').addEventListener('click', () => {
+      try { loadSnapshot(readSnapshot()); } catch { byId('storage-notice').hidden = false; }
+    });
+    byId('keep-mine').addEventListener('click', () => { save(true); render(); });
 
     function showText(id, value) {
       const element = byId(id);
@@ -610,12 +686,13 @@
       byId('over-short').className = overShort === 0n ? 'balanced' : 'difference';
       const suffix = invalidIds.length ? ' (excludes invalid rows)' : flagged.length ? ' (unconfirmed rows)' : '';
       const target = expected.targetCents === null ? '' : ` vs ${formatCents(expected.targetCents)}${expected.plusFloat ? ' expected incl. float' : ' expected'}`;
-      const overShortText = expected.needsFloat ? 'Enter the float to compare.' :
-        overShort === null ? '' : `${difference(overShort)}${target}${suffix}`;
+      const pending = invalidIds.length ? `Pending: fix ${invalidIds.length} invalid ${invalidIds.length === 1 ? 'row' : 'rows'}` : '';
+      const overShortText = pending || (expected.needsFloat ? 'Enter the float to compare.' :
+        overShort === null ? '' : `${difference(overShort)}${target}${suffix}`);
       showText('over-short', overShortText);
       const banner = byId('banner-over-short');
       banner.className = byId('over-short').className;
-      showText('banner-over-short', overShort === null ? '' : `${difference(overShort)}${target}${suffix}`);
+      showText('banner-over-short', pending || (overShort === null ? '' : `${difference(overShort)}${target}${suffix}`));
     }
 
     function announce(prefix = '') {
@@ -627,8 +704,9 @@
     }
 
     function update() {
-      save();
+      if (applying) return;
       render();
+      save();
       clearTimeout(announceTimer);
       announceTimer = setTimeout(announce, 800);
     }
@@ -713,7 +791,6 @@
           input.setAttribute('enterkeyhint', 'next');
           input.autocomplete = 'off';
           input.spellcheck = false;
-          input.maxLength = LIMITS[name];
           input.placeholder = name === 'amount' ? '0.00' : '0';
           const labels = { count: hasRolls ? 'loose count' : 'count', rolls: `rolls, ${roll} coins per roll`, amount: 'amount in dollars' };
           input.setAttribute('aria-label', `${label} ${labels[name]}`);
@@ -746,7 +823,6 @@
       byId('tables').append(panel);
     }
 
-    floatInput.maxLength = expectedInput.maxLength = LIMITS.money;
     floatInput.value = floatText;
     floatInput.addEventListener('input', () => {
       floatText = floatInput.value;
@@ -765,7 +841,7 @@
     byId('errors').addEventListener('click', event => {
       const id = event.target.closest('button[data-confirm]')?.dataset.confirm;
       if (!id) return;
-      count.confirmed[id] = String(result.rows[id].pieces);
+      count.confirmed[id] = confirmationKey(result.rows[id]);
       update();
       const next = byId('errors').querySelector('button[data-confirm]');
       const row = rows.find(({ denom }) => denom.id === id);
@@ -819,6 +895,7 @@
       const parsed = parseCount(state[name]).value ?? 0n;
       const base = name === 'rolls' || !row.ok ? parsed : row.loose;
       const next = base + BigInt(button.dataset.step);
+      if (next > MAX_COUNT) return;
       dismissUndo();
       state[name] = String(next < 0n ? 0n : next);
       if (name !== 'rolls') state.anchor = 'count';
