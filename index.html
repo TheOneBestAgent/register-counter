@@ -8,8 +8,12 @@
 <style>
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  :root { --stepper-space: 0px; }
   body { margin: 0; background: #f1f4ef; color: #182921; font: 16px system-ui, sans-serif; }
-  main { max-width: 960px; margin: auto; padding: clamp(16px, 5vw, 48px); }
+  main {
+    max-width: 960px; margin: auto; padding: clamp(16px, 5vw, 48px);
+    padding-bottom: calc(clamp(16px, 5vw, 48px) + var(--stepper-space));
+  }
   header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 16px; margin-bottom: 20px; }
   h1 { margin: 0; font-size: clamp(26px, 5vw, 36px); letter-spacing: -.04em; }
   h2 { margin: 0 0 16px; font-size: 20px; }
@@ -80,10 +84,19 @@
     box-shadow: 0 -4px 16px rgb(0 0 0 / .08);
   }
   .stepper span { flex: 1 0 100%; font-size: 14px; font-weight: 600; }
-  .stepper button { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
-  .stepper #stepper-next { flex: 1.4; background: #153b2d; color: white; border-color: #153b2d; }
-  .stepper #stepper-add { flex: .7; font-weight: 700; }
-  body.stepping main { padding-bottom: 140px; }
+  /* Buttons wrap instead of shrinking below a usable target, so every control
+     stays whole and reachable when the viewport narrows. */
+  .stepper button { flex: 1 1 4.5rem; min-width: 2.75rem; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .stepper #stepper-next { flex: 1.4 1 4.5rem; background: #153b2d; color: white; border-color: #153b2d; }
+  .stepper #stepper-add { flex: .7 1 4.5rem; font-weight: 700; }
+  /* When a fixed toolbar would hide the field being edited (for example an
+     on-screen keyboard shrinking the visual viewport), the toolbar returns to
+     the normal flow so it can never cover that field. */
+  body.stepper-in-flow .stepper {
+    position: static; left: auto; right: auto; bottom: auto; margin-top: 12px;
+    border: 1px solid #d4ded5; border-radius: 12px; box-shadow: none;
+  }
+  body.stepper-in-flow main { padding-bottom: clamp(16px, 5vw, 48px); }
   .toast { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
   .visually-hidden {
     position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
@@ -1766,19 +1779,138 @@
         byId(id).setAttribute('aria-label', `add ${step} to the ${label} ${field}`);
       }
       byId('stepper-add').setAttribute('aria-label', `add plus to the ${label} ${field}`);
+      setStepperInFlow(false);
       stepper.hidden = false;
       document.body.classList.add('stepping');
+      syncStepperLayout();
+      syncStepperLayoutAfterFocus();
     }
 
     function hideStepper() {
       stepTarget = null;
       stepper.hidden = true;
       document.body.classList.remove('stepping');
+      setStepperInFlow(false);
+      setStepperSpace(0);
     }
 
     function hideStepperSoon() {
       clearTimeout(stepperTimer);
       stepperTimer = setTimeout(() => { if (!stepper.contains(document.activeElement)) hideStepper(); }, 150);
+    }
+
+    // The reserved space under the page is measured from the toolbar itself, so
+    // wrapping at a narrow width or a longer label never leaves a guessed gap.
+    // A fixed toolbar also falls back to normal flow when the visual viewport
+    // shrinks (an emulated on-screen keyboard) or when it would cover the field
+    // being edited, so that field can always be seen.
+    const rootElement = document.documentElement;
+    let stepperInFlow = false;
+    let layoutViewportPeak = typeof globalThis.innerHeight === 'number' ? globalThis.innerHeight : 0;
+
+    function setStepperSpace(height) {
+      if (!rootElement?.style) return;
+      rootElement.style.setProperty('--stepper-space', `${Math.max(0, Math.round(height))}px`);
+    }
+
+    function measureStepperSpace() {
+      if (stepperInFlow || stepper.hidden || typeof stepper.getBoundingClientRect !== 'function') {
+        setStepperSpace(0);
+        return 0;
+      }
+      const height = stepper.getBoundingClientRect().height;
+      setStepperSpace(height);
+      return height;
+    }
+
+    function setStepperInFlow(inFlow) {
+      if (stepperInFlow === inFlow) return;
+      stepperInFlow = inFlow;
+      document.body.classList.toggle('stepper-in-flow', inFlow);
+      if (inFlow) setStepperSpace(0);
+      else measureStepperSpace();
+    }
+
+    function keyboardNarrowsViewport() {
+      const viewport = globalThis.visualViewport;
+      const visualShrunk = !!viewport && typeof viewport.height === 'number' &&
+        typeof globalThis.innerHeight === 'number' && viewport.height < globalThis.innerHeight * 0.75;
+      // Some browsers resize the layout viewport for the on-screen keyboard
+      // instead of only the visual viewport. Compare against the largest height
+      // seen so far so a keyboard-like shrink is still recognised.
+      const layoutShrunk = typeof globalThis.innerHeight === 'number' && layoutViewportPeak > 0 &&
+        globalThis.innerHeight < layoutViewportPeak * 0.75;
+      return visualShrunk || layoutShrunk;
+    }
+
+    function toolbarCoversActiveField() {
+      const active = document.activeElement;
+      if (!active || active === document.body || typeof active.getBoundingClientRect !== 'function' ||
+          typeof stepper.getBoundingClientRect !== 'function') return false;
+      const field = active.getBoundingClientRect();
+      const toolbar = stepper.getBoundingClientRect();
+      const viewport = globalThis.visualViewport;
+      const visibleBottom = Math.min(
+        typeof globalThis.innerHeight === 'number' ? globalThis.innerHeight : Infinity,
+        viewport && typeof viewport.height === 'number' ? viewport.height : Infinity
+      );
+      return field.bottom > Math.min(toolbar.top, visibleBottom) - 8;
+    }
+
+    function keepActiveFieldVisible() {
+      const active = document.activeElement;
+      if (!active || active === document.body || !stepTarget || typeof active.getBoundingClientRect !== 'function' ||
+          typeof stepper.getBoundingClientRect !== 'function') return;
+      const field = active.getBoundingClientRect();
+      const toolbar = stepper.getBoundingClientRect();
+      const viewport = globalThis.visualViewport;
+      const visibleBottom = Math.min(
+        typeof globalThis.innerHeight === 'number' ? globalThis.innerHeight : Infinity,
+        viewport && typeof viewport.height === 'number' ? viewport.height : Infinity
+      );
+      const room = Math.min(toolbar.top, visibleBottom);
+      const overflow = field.bottom - (room - 16);
+      if (overflow > 0 && typeof globalThis.scrollTo === 'function') {
+        globalThis.scrollTo(globalThis.scrollX ?? 0, (globalThis.scrollY ?? 0) + overflow);
+      }
+    }
+
+    function syncStepperLayout({ afterFocus = false } = {}) {
+      if (stepper.hidden) {
+        setStepperInFlow(false);
+        setStepperSpace(0);
+        return;
+      }
+      if (keyboardNarrowsViewport()) {
+        setStepperInFlow(true);
+        keepActiveFieldVisible();
+        return;
+      }
+      if (!stepperInFlow) measureStepperSpace();
+      if (afterFocus) {
+        keepActiveFieldVisible();
+        if (toolbarCoversActiveField()) setStepperInFlow(true);
+      }
+    }
+
+    function syncStepperLayoutAfterFocus() {
+      const run = () => syncStepperLayout({ afterFocus: true });
+      if (typeof globalThis.requestAnimationFrame === 'function') globalThis.requestAnimationFrame(run);
+      else if (typeof setTimeout === 'function') setTimeout(run, 0);
+    }
+
+    if (typeof globalThis.ResizeObserver === 'function') {
+      new globalThis.ResizeObserver(() => { if (!stepperInFlow) measureStepperSpace(); }).observe(stepper);
+    }
+    if (typeof globalThis.addEventListener === 'function') {
+      globalThis.addEventListener('resize', () => {
+        if (typeof globalThis.innerHeight === 'number' && globalThis.innerHeight > layoutViewportPeak) {
+          layoutViewportPeak = globalThis.innerHeight;
+        }
+        syncStepperLayout({ afterFocus: true });
+      });
+      globalThis.visualViewport?.addEventListener('resize', () => syncStepperLayout({ afterFocus: true }));
+      globalThis.visualViewport?.addEventListener('scroll', () => syncStepperLayout({ afterFocus: true }));
     }
 
     // Keep focus (and the phone keyboard) on the field while tapping the toolbar.

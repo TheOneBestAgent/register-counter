@@ -76,6 +76,42 @@ async function readClipboard(page) {
   return pasted;
 }
 
+// Layout is read after two frames so a focus-triggered scroll and the measured
+// toolbar spacer have settled. Every number comes from synthetic viewports.
+async function layoutMetrics(page) {
+  await page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  return page.evaluate(() => {
+    const rect = value => ({
+      left: value.left, right: value.right, top: value.top, bottom: value.bottom,
+      width: value.width, height: value.height
+    });
+    const stepper = document.getElementById('stepper');
+    const stepperRect = rect(stepper.getBoundingClientRect());
+    const buttons = [...stepper.querySelectorAll('button')].map(button => ({
+      id: button.id, ...rect(button.getBoundingClientRect())
+    }));
+    const active = document.activeElement;
+    const activeRect = active && typeof active.getBoundingClientRect === 'function'
+      ? rect(active.getBoundingClientRect()) : null;
+    const reserved = parseFloat(
+      getComputedStyle(document.documentElement).getPropertyValue('--stepper-space')) || 0;
+    return {
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      visibleBottom: Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight),
+      overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      bodyOverflowX: document.body.scrollWidth - document.body.clientWidth,
+      stepperHidden: stepper.hidden,
+      position: getComputedStyle(stepper).position,
+      inFlow: document.body.classList.contains('stepper-in-flow'),
+      stepperRect, buttons, reserved, activeRect,
+      activeId: active?.id ?? '',
+      buttonRows: new Set(buttons.map(button => Math.round(button.top))).size
+    };
+  });
+}
+
 for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
   test.describe(`${name} browser`, () => {
     const track = {};
@@ -181,6 +217,69 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
         }), [3, 3]);
         assert.equal(await page.textContent('#total'), '$20.00');
         assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    });
+
+    for (const { width, height } of [
+      { width: 320, height: 568 },
+      { width: 640, height: 800 },
+      { width: 1280, height: 800 }
+    ]) {
+      test(`layout at ${width}px keeps the toolbar whole and the focused field visible`, async () => {
+        const { context, page } = await open(track, { viewport: { width, height } });
+        try {
+          // The last bill row is far enough down the page that a fixed toolbar
+          // would sit over it without the scroll/flow handling.
+          await page.locator('#b100-count').focus();
+          assert.equal(await page.isVisible('#stepper'), true);
+          const metrics = await layoutMetrics(page);
+          assert.ok(metrics.overflowX <= 1, `page overflows horizontally by ${metrics.overflowX}px`);
+          assert.ok(metrics.bodyOverflowX <= 1, `body overflows horizontally by ${metrics.bodyOverflowX}px`);
+          assert.equal(metrics.stepperHidden, false);
+          assert.equal(metrics.buttons.length, 6);
+          for (const button of metrics.buttons) {
+            assert.ok(button.left >= -0.5 && button.right <= metrics.innerWidth + 0.5,
+              `${button.id} is outside the ${metrics.innerWidth}px viewport`);
+            assert.ok(button.top >= metrics.stepperRect.top - 0.5 &&
+              button.bottom <= metrics.stepperRect.bottom + 0.5,
+              `${button.id} is clipped by the toolbar`);
+            assert.ok(button.height >= 40, `${button.id} is only ${button.height}px tall`);
+          }
+          if (width === 320) {
+            assert.ok(metrics.buttonRows >= 2, 'the toolbar should wrap at 320px');
+          }
+          if (!metrics.inFlow) {
+            assert.ok(metrics.reserved + 0.5 >= metrics.stepperRect.height,
+              `reserved ${metrics.reserved}px is less than toolbar ${metrics.stepperRect.height}px`);
+          }
+          assert.equal(metrics.activeId, 'b100-count');
+          assert.ok(metrics.activeRect.top >= -1, 'the focused field starts above the viewport');
+          const bottomLimit = metrics.inFlow ? metrics.visibleBottom : metrics.stepperRect.top;
+          assert.ok(metrics.activeRect.bottom <= bottomLimit + 1,
+            `focused field bottom ${metrics.activeRect.bottom} is below ${bottomLimit}`);
+        } finally { await context.close(); }
+      });
+    }
+
+    test('an emulated keyboard shrink moves the toolbar into the flow and keeps the field visible', async () => {
+      // This is emulated by resizing the synthetic viewport, not a real soft
+      // keyboard. Real on-screen keyboards and touch hardware are unverified.
+      const { context, page } = await open(track, { viewport: { width: 320, height: 844 } });
+      try {
+        await page.locator('#b100-count').focus();
+        await page.setViewportSize({ width: 320, height: 420 });
+        const metrics = await layoutMetrics(page);
+        assert.equal(metrics.inFlow, true);
+        assert.equal(metrics.position, 'static');
+        assert.equal(metrics.reserved, 0);
+        assert.equal(metrics.activeId, 'b100-count');
+        assert.ok(metrics.activeRect.top >= -1);
+        assert.ok(metrics.activeRect.bottom <= metrics.visibleBottom + 1,
+          `focused field bottom ${metrics.activeRect.bottom} is below the viewport ${metrics.visibleBottom}`);
+        for (const button of metrics.buttons) {
+          assert.ok(button.left >= -0.5 && button.right <= metrics.innerWidth + 0.5,
+            `${button.id} is outside the viewport in the flow fallback`);
+        }
       } finally { await context.close(); }
     });
 
