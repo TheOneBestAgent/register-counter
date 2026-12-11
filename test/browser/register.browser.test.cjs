@@ -405,6 +405,42 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       } finally { await context.close(); }
     });
 
+    test('a focused toolbar button survives a one-pixel resize and scroll in the fallback', async () => {
+      const { context, page } = await open(track, { viewport: { width: 320, height: 844 } });
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await page.locator('#c25-count').focus();
+        await page.setViewportSize({ width: 320, height: 420 });
+        await layoutMetrics(page);
+        await page.evaluate(() => {
+          window.__stepperIdentity = document.getElementById('stepper');
+          window.__stepperButton = document.getElementById('stepper-plus-1');
+        });
+        await page.locator('#stepper-plus-1').focus();
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'stepper-plus-1');
+        await page.setViewportSize({ width: 320, height: 421 });
+        await page.evaluate(() => window.scrollBy(0, 1));
+        await layoutMetrics(page);
+        const state = await page.evaluate(() => ({
+          sameToolbar: window.__stepperIdentity === document.getElementById('stepper'),
+          inDocument: document.body.contains(window.__stepperIdentity),
+          sameButton: window.__stepperButton === document.getElementById('stepper-plus-1'),
+          focused: document.activeElement === window.__stepperButton,
+          label: document.getElementById('stepper-label')?.textContent ?? ''
+        }));
+        assert.equal(state.sameToolbar, true, 'the toolbar element was replaced');
+        assert.equal(state.inDocument, true, 'the toolbar left the document');
+        assert.equal(state.sameButton, true, 'the toolbar button was replaced');
+        assert.equal(state.focused, true, 'focus left the toolbar button');
+        assert.match(state.label, /25¢ loose/);
+        const before = Number(await page.inputValue('#c25-count') || 0);
+        await page.locator('#stepper-plus-1').click();
+        assert.equal(Number(await page.inputValue('#c25-count') || 0), before + 1);
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    });
+
     test('expanding the viewport restores the fixed toolbar and a working stepper on the focused field', async () => {
       // Shrink then expand without blurring. The stepper taps must change the
       // count while the input keeps focus in both engines.

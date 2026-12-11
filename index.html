@@ -2088,7 +2088,8 @@
       if (!coarse.matches || name === 'amount') return hideStepper();
       state.stepTarget = { index, name };
       const { label, roll } = state.rows[index].denom;
-      byId('stepper-label').textContent = `${label} ${name === 'rolls' ? 'rolls' : roll ? 'loose' : 'count'}`;
+      const stepperLabel = byId('stepper-label');
+      if (stepperLabel) stepperLabel.textContent = `${label} ${name === 'rolls' ? 'rolls' : roll ? 'loose' : 'count'}`;
       // Keep the visible text short, but give every button an accessible name
       // that says which denomination and field it will change.
       const field = name === 'rolls' ? 'rolls' : 'loose count';
@@ -2097,6 +2098,7 @@
         byId(id).setAttribute('aria-label', `add ${step} to the ${label} ${field}`);
       }
       byId('stepper-add').setAttribute('aria-label', `add plus to the ${label} ${field}`);
+      if (stepper.isConnected === false) insertStepperAtHome();
       setStepperInFlow(false);
       stepper.hidden = false;
       document.body.classList.add('stepping');
@@ -2141,14 +2143,46 @@
       return height;
     }
 
+    function stepperField() {
+      const target = state.stepTarget;
+      const row = target && state.rows[target.index];
+      const fields = row && row.fields;
+      return fields ? fields[target.name] ?? fields.count ?? null : null;
+    }
+
+    function moveStepperTo(parent, before = null) {
+      if (!parent) return;
+      const focused = document.activeElement;
+      const keepFocus = focused && stepper.contains(focused) ? focused : null;
+      if (before && before.parentNode === parent) parent.insertBefore(stepper, before);
+      else parent.append(stepper);
+      // Moving an ancestor can drop focus in some browsers. Restore the same
+      // toolbar button without scrolling the page.
+      if (keepFocus && document.activeElement !== keepFocus) {
+        try { keepFocus.focus({ preventScroll: true }); } catch { keepFocus.focus(); }
+      }
+    }
+
+    function insertStepperAtHome() {
+      const before = stepperHome.next && stepperHome.next.parentNode === stepperHome.parent
+        ? stepperHome.next : null;
+      moveStepperTo(stepperHome.parent, before);
+    }
+
     function removeStepperRow() {
-      if (stepperRow?.parentNode) stepperRow.remove();
+      if (!stepperRow?.parentNode) return;
+      // Never remove a row that still contains the toolbar; park it at its
+      // stable home first so focus and the element itself survive.
+      if (stepper.parentNode === stepperCell) insertStepperAtHome();
+      stepperRow.remove();
     }
 
     function placeStepperBesideField() {
-      const active = document.activeElement;
-      if (!active || typeof active.closest !== 'function') return;
-      const row = active.closest('tr');
+      // Anchor to the field recorded by the stepper, never to activeElement:
+      // a focused toolbar button sits inside a row that must not anchor itself.
+      const field = stepperField();
+      if (!field || typeof field.closest !== 'function') return;
+      const row = field.closest('tr');
       if (row && row.parentNode && typeof document.createElement === 'function') {
         if (!stepperRow) {
           stepperRow = document.createElement('tr');
@@ -2156,28 +2190,27 @@
           stepperCell = document.createElement('td');
           stepperRow.append(stepperCell);
         }
-        const columns = row.children ? row.children.length : 1;
-        stepperCell.colSpan = columns;
-        if (stepperRow.parentNode !== row.parentNode ||
-            stepperRow.previousElementSibling !== row) {
-          row.parentNode.insertBefore(stepperRow, row.nextSibling);
-        }
-        if (stepper.parentNode !== stepperCell) stepperCell.append(stepper);
+        const alreadyPlaced = stepperRow.parentNode === row.parentNode &&
+          stepperRow.previousElementSibling === row && stepper.parentNode === stepperCell;
+        if (alreadyPlaced) return;
+        // Move the toolbar out before the row containing it moves or goes away.
+        if (stepper.parentNode === stepperCell) insertStepperAtHome();
+        stepperCell.colSpan = row.children ? row.children.length : 1;
+        row.parentNode.insertBefore(stepperRow, row.nextSibling);
+        moveStepperTo(stepperCell);
         return;
       }
       // Float, expected and default-float are not table rows; stay beside the
       // money field (or panel) that owns them instead of at document end.
+      const holder = field.closest('.money-field') ?? field.closest('.panel');
+      if (!holder || !holder.parentNode) return;
+      if (stepper.parentNode === stepperCell) insertStepperAtHome();
       removeStepperRow();
-      const holder = active.closest('.money-field') ?? active.closest('.panel');
-      if (holder && holder.parentNode) holder.parentNode.insertBefore(stepper, holder.nextSibling);
+      moveStepperTo(holder.parentNode, holder.nextSibling);
     }
 
     function restoreStepperHome() {
-      if (stepperHome.next && stepperHome.next.parentNode === stepperHome.parent) {
-        stepperHome.parent.insertBefore(stepper, stepperHome.next);
-      } else {
-        stepperHome.parent.append(stepper);
-      }
+      insertStepperAtHome();
       removeStepperRow();
     }
 
@@ -2240,11 +2273,12 @@
 
     function keepFieldAndToolbarVisible() {
       const active = document.activeElement;
-      if (!active || active === document.body || !state.stepTarget ||
-          typeof active.getBoundingClientRect !== 'function' ||
+      const fieldElement = active && stepper.contains(active) ? stepperField() : active;
+      if (!fieldElement || fieldElement === document.body || !state.stepTarget ||
+          typeof fieldElement.getBoundingClientRect !== 'function' ||
           typeof stepper.getBoundingClientRect !== 'function' ||
           typeof globalThis.scrollTo !== 'function') return;
-      const field = active.getBoundingClientRect();
+      const field = fieldElement.getBoundingClientRect();
       const toolbar = stepper.getBoundingClientRect();
       const viewport = globalThis.visualViewport;
       const visibleTop = viewport && typeof viewport.offsetTop === 'number' ? viewport.offsetTop : 0;
