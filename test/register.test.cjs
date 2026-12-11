@@ -1089,3 +1089,45 @@ test('one exported default float feeds every read path', () => {
   const noFloat = app(new Map(), { defaultFloat: '123.45' });
   assert.equal(noFloat.get('float').value, '123.45');
 });
+
+test('clicking an invalid row jumps to the exact field and leaves its text alone', () => {
+  const ui = app();
+  ui.enter('c25-rolls', 'bad'); ui.enter('c5-count', 'bad'); ui.enter('b10-amount', '.01');
+  for (const [errorId, fieldId, value] of [
+    ['err-c25', 'c25-rolls', 'bad'], ['err-c5', 'c5-count', 'bad'], ['err-b10', 'b10-amount', '.01']
+  ]) {
+    ui.enter('b1-count', '1');
+    const left = ui.get('b1-count');
+    left.selectionStart = left.selectionEnd = 0;
+    ui.get(errorId).fire('click');
+    const input = ui.get(fieldId);
+    assert.equal(ui.document.activeElement, input, fieldId);
+    assert.equal(input.value, value, fieldId);
+    assert.equal(input.selectionStart, 0);
+    assert.equal(input.selectionEnd, value.length);
+    // The field the cashier just left keeps its own caret.
+    assert.equal(left.selectionStart, 0);
+    assert.equal(left.selectionEnd, 0);
+    assert.equal(left.value, '1');
+  }
+});
+test('an unfinished row jumps to its count or rolls field', () => {
+  const count = app(); count.enter('c25-count', '20+'); count.enter('b1-count', '2');
+  count.get('unfinished-c25').fire('click');
+  assert.equal(count.document.activeElement, count.get('c25-count'));
+  assert.equal(count.get('c25-count').value, '20+');
+  const rolls = app(); rolls.enter('c5-rolls', '1+'); rolls.enter('b1-count', '2');
+  rolls.get('unfinished-c5').fire('click');
+  assert.equal(rolls.document.activeElement, rolls.get('c5-rolls'));
+  assert.equal(rolls.get('c5-rolls').value, '1+');
+});
+test('a confirm button click still records the confirmation and moves focus', () => {
+  const ui = app(); ui.enter('c1-count', '600');
+  const item = ui.get('flag-c1');
+  const button = item.children.find(child => child.tagName === 'button');
+  ui.get('errors').fire('click', { target: button });
+  assert.equal(ui.get('banner-flagged').hidden, true);
+  assert.equal(ui.document.activeElement, ui.get('c1-count'));
+  const saved = JSON.parse(ui.storage.get('register-counter:state'));
+  assert.equal(saved.count.confirmed.c1, '0:600');
+});

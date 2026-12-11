@@ -344,8 +344,8 @@
         ok: false, error: { field, text }, loose: 0n, rolledPieces: 0n, pieces: 0n, cents: 0n,
         display: { count: '', amount: '' }
       });
-      const unfinished = (rolledPieces = 0n) => ({
-        ok: false, unfinished: true, error: null, loose: 0n, rolledPieces, pieces: 0n, cents: 0n,
+      const unfinished = (rolledPieces = 0n, field = 'count') => ({
+        ok: false, unfinished: true, field, error: null, loose: 0n, rolledPieces, pieces: 0n, cents: 0n,
         display: { count: '', amount: '' }
       });
 
@@ -353,7 +353,7 @@
       if (rolls.error) return invalid('rolls', `${label} rolls ${rolls.error}`);
       const rolledPieces = rolls.value * (roll ?? 0n);
       const rolledCents = rolledPieces * denom.cents;
-      if (rolls.unfinished) return unfinished(rolledPieces);
+      if (rolls.unfinished) return unfinished(rolledPieces, 'rolls');
 
       // The displayed field is derived. Only the active entry and rolls are inputs to the math.
       let loose;
@@ -1001,6 +1001,15 @@
 
     let flaggedIds = new Set();
 
+    function targetIssue(item, target) {
+      item.dataset.target = target;
+      item.addEventListener('click', event => {
+        if (event.target.closest('button')) return;
+        const input = byId(target);
+        if (input) focusAndSelect(input);
+      });
+    }
+
     function renderIssues({ invalidIds, unfinishedIds, flagged }) {
       const list = byId('errors');
       list.replaceChildren();
@@ -1009,12 +1018,14 @@
         item.className = 'hint';
         item.id = `unfinished-${id}`;
         item.textContent = `${DENOMS.find(denom => denom.id === id).label}: unfinished sum. Add the next number to include this row.`;
+        targetIssue(item, `${id}-${result.rows[id].field ?? 'count'}`);
         list.append(item);
       }
       for (const id of invalidIds) {
         const item = document.createElement('li');
         item.id = `err-${id}`;
         item.textContent = result.rows[id].error.text;
+        targetIssue(item, `${id}-${result.rows[id].error.field}`);
         list.append(item);
       }
       for (const { id, text } of flagged) {
