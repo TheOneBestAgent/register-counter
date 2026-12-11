@@ -1516,10 +1516,11 @@
     // function never writes storage.
     function announce(prefix = '', force = false) {
       if (pendingVerification) return;
-      const { totalCents, invalidIds, unfinishedIds, deposit } = result;
+      const { totalCents, invalidIds, unfinishedIds, deposit, expected } = result;
       const excluded = invalidIds.length || unfinishedIds.length ? ` ${exclusion(invalidIds.length, unfinishedIds.length)}.` : '';
       const depositText = deposit ? ` Deposit ${depositLabel(deposit)}.` : '';
-      const text = `${prefix}Total ${formatCents(totalCents)}.${excluded}${depositText}`;
+      const posText = expected.overShortCents === null ? '' : ` ${overShortMessage(result)}.`;
+      const text = `${prefix}Total ${formatCents(totalCents)}.${excluded}${depositText}${posText}`;
       if (!force && text === lastAnnouncement) return;
       lastAnnouncement = text;
       const region = byId('announce');

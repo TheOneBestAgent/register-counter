@@ -1412,6 +1412,20 @@ test('thinking out loud stays quiet until a blur, a discrete action or an explic
   assert.match(region.textContent, /^Total \$80\.00\./);
   assert.ok(region.textAssignments > 0);
 });
+test('a settled announcement includes a new POS verdict when the total is unchanged', () => {
+  const ui = app();
+  ui.enter('b20-count', '1');
+  ui.enter('float', '0');
+  ui.enter('expected', '10');
+  ui.get('expected').blur();
+  assert.match(ui.get('announce').textContent, /Total \$20\.00/);
+  assert.match(ui.get('announce').textContent, /Over \$10\.00/);
+  const over = ui.get('announce').textContent;
+  ui.enter('expected', '20');
+  ui.get('expected').blur();
+  assert.notEqual(ui.get('announce').textContent, over);
+  assert.match(ui.get('announce').textContent, /Balanced vs \$20\.00 expected/);
+});
 test('announcements never write storage and a discrete confirm changes nothing else', () => {
   const storage = new Map(); const ui = app(storage);
   ui.enter('c1-count', '600');
