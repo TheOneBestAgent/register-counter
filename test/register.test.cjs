@@ -2072,3 +2072,52 @@ test('a reset conflict is described from the rolled-back snapshot the buttons ac
     }
   }
 });
+
+test('a conflict whose other count cannot be read still shows the conflict without figures', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '10');
+  const foreign = JSON.stringify({
+    v: 1, revision: 99, count: counted({ b20: 1 }), floatText: '200', expectedPlusFloat: true
+  });
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let injected = false;
+  let readsAfterInjection = 0;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && ++stateWrites === 2) {
+      injected = true;
+      set(key, foreign);
+    }
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && injected) {
+      readsAfterInjection += 1;
+      if (readsAfterInjection === 1) return foreign;
+      throw new Error('denied');
+    }
+    return get(key);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set; storage.get = get;
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  const message = ui.get('storage-conflict-message').textContent;
+  assert.match(message, /other count could not be read/i);
+  assert.match(message, /no total or float/i);
+  assert.doesNotMatch(message, /Stored count: \$/);
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '10');
+  assert.equal(ui.get('load-theirs').hidden, true);
+  assert.equal(ui.get('keep-mine').textContent, 'Keep your count on screen');
+  storage.set('register-counter:state', foreign);
+  ui.storageEvent({ key: 'register-counter:state' });
+  const filled = ui.get('storage-conflict-message').textContent;
+  assert.match(filled, /Stored count: \$20\.00 total, \$200\.00 float/);
+  assert.equal(ui.get('load-theirs').hidden, false);
+  ui.get('keep-mine').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.b20.count, '2');
+  assert.equal(saved.floatText, '10');
+});

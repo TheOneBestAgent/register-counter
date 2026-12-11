@@ -641,6 +641,7 @@
     let verificationConflict = null;
     let saveLabel = null;
     let deferConflict = false;
+    let deferredConflict = false;
     let deferredConflictRead = null;
     // Read the saved default once. It seeds only a no-snapshot load, never a
     // normal load and never the live float while a shift is open.
@@ -1099,22 +1100,36 @@
       byId('storage-conflict-message').textContent = 'Counts changed in another tab. Choose which count to keep.';
       byId('keep-mine').textContent = 'Keep this tab\'s count';
       byId('load-theirs').textContent = 'Keep stored count';
+      byId('load-theirs').hidden = false;
     }
     function reportRevisionConflict(read) {
       if (deferConflict) {
+        deferredConflict = true;
         deferredConflictRead = read;
         return;
       }
       showRevisionConflict(read);
     }
     function showRevisionConflict(read) {
-      const lines = [candidateLine('This tab\'s count', { count, floatText, expectedPlusFloat })];
-      if (read && !read.damaged) lines.push(candidateLine('Stored count', read.snapshot));
-      else lines.push('Stored count: unreadable, so no total or float can be shown');
-      byId('storage-conflict-message').textContent =
-        `Counts changed in another tab. Choose which count to keep. ${lines.join('. ')}.`;
-      byId('keep-mine').textContent = 'Keep this tab\'s count';
-      byId('load-theirs').textContent = 'Keep stored count';
+      byId('load-theirs').hidden = false;
+      if (read && !read.damaged) {
+        const lines = [
+          candidateLine('This tab\'s count', { count, floatText, expectedPlusFloat }),
+          candidateLine('Stored count', read.snapshot)
+        ];
+        byId('storage-conflict-message').textContent =
+          `Counts changed in another tab. Choose which count to keep. ${lines.join('. ')}.`;
+        byId('keep-mine').textContent = 'Keep this tab\'s count';
+        byId('load-theirs').textContent = 'Keep stored count';
+      } else {
+        // The conflict is real, but the other candidate cannot be read. Keep the
+        // drawer and offer only the choice that does not invent numbers.
+        const line = candidateLine('Your count on screen', { count, floatText, expectedPlusFloat });
+        byId('storage-conflict-message').textContent =
+          `Counts changed in another tab. The other count could not be read; its stored record is unreadable saved data, so no total or float can be shown for it. ${line}.`;
+        byId('keep-mine').textContent = 'Keep your count on screen';
+        byId('load-theirs').hidden = true;
+      }
       byId('storage-conflict').hidden = false;
       verificationConflict = null;
     }
@@ -1133,6 +1148,7 @@
         `This tab could not verify its last save. Choose which count to keep. ${lines.join('. ')}.`;
       byId('keep-mine').textContent = `Keep ${attemptLabel.toLowerCase()}`;
       byId('load-theirs').textContent = 'Keep stored count';
+      byId('load-theirs').hidden = false;
       byId('keep-mine').disabled = false;
       byId('load-theirs').disabled = false;
       byId('verification-pending-message').textContent =
@@ -1765,6 +1781,7 @@
       let outcome;
       saveLabel = label;
       deferConflict = true;
+      deferredConflict = false;
       deferredConflictRead = null;
       try {
         outcome = save();
@@ -1784,11 +1801,14 @@
         render();
         // Only now is the banner built from the snapshot Keep this tab's count
         // will actually write; the tentative reset can never supply its figures.
+        const conflictKnown = deferredConflict;
         const conflict = deferredConflictRead;
+        deferredConflict = false;
         deferredConflictRead = null;
-        if (conflict) showRevisionConflict(conflict);
+        if (conflictKnown) showRevisionConflict(conflict);
         return 'rejected';
       }
+      deferredConflict = false;
       deferredConflictRead = null;
       if (outcome === 'unverified') {
         // The write may have landed, but it cannot be read back. Leave the
