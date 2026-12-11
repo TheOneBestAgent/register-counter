@@ -1384,7 +1384,7 @@ test('New count clears nothing when its clear-attempt identity cannot be saved',
   assert.ok(snapshot.clearId === undefined || snapshot.clearId === null);
 });
 
-test('history entries keep float and POS mode, defaulting older entries', () => {
+test('history entries preserve a missing float and POS mode', () => {
   const good = {
     savedAt: new Date(1700000000000).toISOString(), count: counted({ b1: 2 }),
     totalCents: '200', pulledCents: '100', depositCents: '100', summary: 'S'
@@ -1396,8 +1396,8 @@ test('history entries keep float and POS mode, defaulting older entries', () => 
     { ...good, expectedPlusFloat: 'yes' }
   ]);
   assert.equal(clean.length, 2);
-  assert.equal(clean[0].floatText, M.DEFAULT_FLOAT);
-  assert.equal(clean[0].expectedPlusFloat, false);
+  assert.equal(clean[0].floatText, null);
+  assert.equal(clean[0].expectedPlusFloat, null);
   assert.equal(clean[1].floatText, '12.50');
   assert.equal(clean[1].expectedPlusFloat, true);
 });
@@ -1654,4 +1654,39 @@ test('a failed displaced-shift archive leaves the live count untouched', () => {
   assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
   assert.match(ui.get('shift-status').textContent, /Restore did not apply/i);
   assert.equal(ui.get('restore-confirm').hidden, true);
+});
+
+function olderHistoryStorage(fields) {
+  const entry = {
+    savedAt: new Date(1700000000000).toISOString(), count: counted({ b20: 2 }),
+    totalCents: '4000', pulledCents: '4000', depositCents: '4000', summary: 'Older shift',
+    ...fields
+  };
+  return new Map([['register-counter:history', JSON.stringify([entry])]]);
+}
+test('an entry without float or POS mode restores the count without inventing a deposit', () => {
+  const storage = olderHistoryStorage({});
+  const ui = app(storage);
+  const item = ui.get('history-list').children[0];
+  assert.match(item.children.map(child => child.textContent).join(' '), /not saved/i);
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '');
+  assert.equal(ui.get('expected-plus-float').checked, false);
+  assert.equal(ui.get('deposit-plan').hidden, true);
+  assert.match(ui.get('shift-status').textContent, /float/i);
+  assert.match(ui.get('shift-status').textContent, /POS/i);
+  assert.match(ui.get('shift-status').textContent, /verify/i);
+});
+test('an entry with float and POS mode restores them exactly', () => {
+  const storage = olderHistoryStorage({ floatText: '10', expectedPlusFloat: true });
+  const ui = app(storage);
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('float').value, '10');
+  assert.equal(ui.get('expected-plus-float').checked, true);
+  assert.equal(ui.get('deposit-plan').hidden, false);
+  assert.doesNotMatch(ui.get('shift-status').textContent, /not saved|missing|verify/i);
 });

@@ -343,11 +343,12 @@
         if (totalCents === null) continue;
         if (entry.pulledCents !== null && pulledCents === null) continue;
         if (entry.depositCents !== null && depositCents === null) continue;
-        // Older entries predate these fields; restore them with the app default
-        // and POS mode off rather than dropping the shift.
-        const floatText = entry.floatText === undefined ? DEFAULT_FLOAT : entry.floatText;
-        const expectedPlusFloat = entry.expectedPlusFloat === undefined ? false : entry.expectedPlusFloat;
-        if (typeof floatText !== 'string' || typeof expectedPlusFloat !== 'boolean') continue;
+        // Keep a missing float or POS mode distinct from a saved default. An
+        // older entry must not silently acquire the app default on restore.
+        const floatText = entry.floatText === undefined || entry.floatText === null ? null : entry.floatText;
+        const expectedPlusFloat = entry.expectedPlusFloat === undefined || entry.expectedPlusFloat === null ? null : entry.expectedPlusFloat;
+        if (floatText !== null && typeof floatText !== 'string') continue;
+        if (expectedPlusFloat !== null && typeof expectedPlusFloat !== 'boolean') continue;
         const clearId = entry.clearId === undefined || entry.clearId === null ? null : entry.clearId;
         if (clearId !== null && typeof clearId !== 'string') continue;
         clean.push({
@@ -1679,13 +1680,15 @@
     }
 
     function historyDeposit(entry) {
+      if (entry.floatText === null || entry.expectedPlusFloat === null) return 'Float/POS not saved';
       if (entry.pulledCents === null) return 'Deposit unavailable';
       if (entry.depositCents === null) return `Deposit ${formatCents(BigInt(entry.pulledCents))}`;
       return `Deposit ${amountLabel(BigInt(entry.pulledCents), BigInt(entry.depositCents))}`;
     }
 
     function historyIncomplete(entry) {
-      const archived = compute(entry.count, entry.floatText, { expectedPlusFloat: entry.expectedPlusFloat });
+      const archived = compute(entry.count, entry.floatText === null ? DEFAULT_FLOAT : entry.floatText,
+        { expectedPlusFloat: entry.expectedPlusFloat === true });
       if (!archived.invalidIds.length && !archived.unfinishedIds.length) return '';
       return exclusion(archived.invalidIds.length, archived.unfinishedIds.length)
         .replace(/^Excludes /, 'Incomplete: ');
@@ -1701,10 +1704,12 @@
     }
 
     function applyRestoreEntry(entry) {
+      const missingFloat = entry.floatText === null;
+      const missingPlus = entry.expectedPlusFloat === null;
       const next = {
         count: normalizeCount(entry.count),
-        floatText: entry.floatText,
-        expectedPlusFloat: entry.expectedPlusFloat,
+        floatText: missingFloat ? '' : entry.floatText,
+        expectedPlusFloat: missingPlus ? false : entry.expectedPlusFloat,
         clearId: null
       };
       const previous = { count, floatText, expectedPlusFloat };
@@ -1720,7 +1725,12 @@
       if (undoSnapshot) dismissUndo();
       undoSnapshot = previous;
       toast.hidden = false;
-      showText('shift-status', '');
+      const missing = [];
+      if (missingFloat) missing.push('float');
+      if (missingPlus) missing.push('POS mode');
+      showText('shift-status', missing.length
+        ? `Shift restored. This older shift did not save its ${missing.join(' and ')}; enter the float and verify the POS mode before trusting the deposit.`
+        : '');
     }
 
     function restoreEntry(entry) {
@@ -1853,6 +1863,7 @@
       byId('toggle-history').setAttribute('aria-expanded', String(!section.hidden));
     });
 
+    byId('restore-confirm').hidden = true;
     render();
     renderHistory();
     byId('counter').hidden = false;
