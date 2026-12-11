@@ -628,6 +628,7 @@
     let copyTimer;
     let history = [];
     let clearId = null;
+    let clearShift = null;
     let clearIdSequence = 0;
     let pendingRestore = null;
     // Read the saved default once. It seeds only a no-snapshot load, never a
@@ -739,6 +740,15 @@
       floatText = saved.floatText;
       expectedPlusFloat = saved.expectedPlusFloat;
       clearId = typeof saved.clearId === 'string' ? saved.clearId : null;
+      clearShift = clearId && saved.clearShift && typeof saved.clearShift === 'object' &&
+        typeof saved.clearShift.floatText === 'string' && typeof saved.clearShift.expectedPlusFloat === 'boolean'
+        ? {
+            count: normalizeCount(saved.clearShift.count),
+            floatText: saved.clearShift.floatText,
+            expectedPlusFloat: saved.clearShift.expectedPlusFloat
+          }
+        : null;
+      if (!clearShift) clearId = null;
       loadedRevision = saved.revision;
       // Remember the exact stored text this tab now trusts, so a same-revision
       // foreign write can be told apart from our own snapshot.
@@ -790,20 +800,35 @@
     }
 
     // A retried clear is the same attempt only when it carries the same
-    // persisted identity. Different shifts that happen to look identical keep
-    // their own archives.
-    function sameClearId(a, b) {
-      return typeof a.clearId === 'string' && a.clearId === b.clearId && a.cleared === true && b.cleared === true;
+    // persisted identity for the same captured shift. Different shifts that
+    // happen to look identical keep their own archives.
+    function shiftKey(value) {
+      return JSON.stringify({
+        count: normalizeCount(value.count),
+        floatText: value.floatText,
+        expectedPlusFloat: value.expectedPlusFloat
+      });
+    }
+
+    function sameShift(a, b) {
+      return shiftKey(a) === shiftKey(b);
+    }
+
+    function sameClearAttempt(candidate, entry) {
+      return candidate.cleared === true && entry.cleared === true &&
+        typeof candidate.clearId === 'string' && candidate.clearId === entry.clearId &&
+        sameShift(candidate, entry);
     }
 
     function matchesPersisted(candidate, entry) {
-      if (entry.cleared === true) return sameClearId(candidate, entry);
+      if (entry.cleared === true) return sameClearAttempt(candidate, entry);
       return sameHistoryEntry(candidate, entry);
     }
 
     function persistShift(entry) {
       const fresh = readHistory();
-      if (entry.cleared === true && entry.clearId && fresh.some(candidate => sameClearId(candidate, entry))) {
+      if (entry.cleared === true && entry.clearId &&
+          fresh.some(candidate => sameClearAttempt(candidate, entry))) {
         return { saved: true, history: fresh };
       }
       const next = appendHistory(fresh, entry);
@@ -886,7 +911,15 @@
         }
         const revision = saved.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Revision limit');
-        const snapshot = { v: 1, revision, count, floatText, expectedPlusFloat, clearId };
+        // The pending clear identity belongs to one captured shift. Once the
+        // shift changes, drop it so an edit cannot reuse the old archive.
+        const clearMatches = !!clearId && !!clearShift &&
+          sameShift(clearShift, { count, floatText, expectedPlusFloat });
+        if (!clearMatches) {
+          clearId = null;
+          clearShift = null;
+        }
+        const snapshot = { v: 1, revision, count, floatText, expectedPlusFloat, clearId, clearShift };
         const written = JSON.stringify(snapshot);
         try {
           localStorage.setItem(stateKey, written);
@@ -1510,11 +1543,14 @@
     // after a failed archive or reset can reuse it instead of minting a new
     // one. If it cannot be saved, the clear must not proceed.
     function ensureClearId() {
-      if (clearId) return true;
-      const previous = clearId;
+      const current = { count, floatText, expectedPlusFloat };
+      if (clearId && clearShift && sameShift(clearShift, current)) return true;
+      const previous = { clearId, clearShift };
       clearId = newClearId();
+      clearShift = { count: normalizeCount(count), floatText, expectedPlusFloat };
       if (save() !== 'saved') {
-        clearId = previous;
+        clearId = previous.clearId;
+        clearShift = previous.clearShift;
         return false;
       }
       return true;
@@ -1526,13 +1562,14 @@
     }
 
     function applyShift(next, message) {
-      const previous = { count, floatText, expectedPlusFloat, clearId };
+      const previous = { count, floatText, expectedPlusFloat, clearId, clearShift };
       // End the current edit before syncing the shift back to its inputs.
       if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
       count = next.count;
       floatText = next.floatText;
       expectedPlusFloat = next.expectedPlusFloat;
       clearId = next.clearId === undefined ? clearId : next.clearId;
+      if (clearId === null) clearShift = null;
       const outcome = save();
       if (outcome === 'rejected') {
         // Storage still holds the previous shift, so do not pretend it changed.
@@ -1540,6 +1577,7 @@
         floatText = previous.floatText;
         expectedPlusFloat = previous.expectedPlusFloat;
         clearId = previous.clearId;
+        clearShift = previous.clearShift;
         floatInput.value = floatText;
         plusFloatInput.checked = expectedPlusFloat;
         render();

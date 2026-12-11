@@ -1690,3 +1690,56 @@ test('an entry with float and POS mode restores them exactly', () => {
   assert.equal(ui.get('deposit-plan').hidden, false);
   assert.doesNotMatch(ui.get('shift-status').textContent, /not saved|missing|verify/i);
 });
+
+function failResetAfterArchive(storage) {
+  const set = storage.set.bind(storage);
+  let stateWrites = 0;
+  storage.set = (key, value) => {
+    if (key === 'register-counter:state' && ++stateWrites === 2) throw new Error('quota');
+    return set(key, value);
+  };
+  return () => { storage.set = set; };
+}
+test('an edit after a failed reset archives separately from the old attempt', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '10');
+  const restoreSet = failResetAfterArchive(storage);
+  ui.get('new-count').fire('click');
+  restoreSet();
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  const oldId = JSON.parse(storage.get('register-counter:state')).clearId;
+  const reloaded = app(storage);
+  reloaded.enter('b5-count', '1'); reloaded.enter('b1-count', '2');
+  assert.equal(JSON.parse(storage.get('register-counter:state')).clearId, null);
+  reloaded.get('new-count').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved.map(entry => entry.totalCents).sort(), ['4000', '4700']);
+  assert.notEqual(saved[1].clearId, oldId);
+  assert.equal(reloaded.get('total').textContent, '$0.00');
+});
+test('a changed float or POS mode with the same rows and total is a new clear attempt', () => {
+  for (const change of ['float', 'plus']) {
+    const storage = new Map(); const ui = app(storage);
+    ui.enter('b20-count', '2'); ui.enter('float', '10');
+    const restoreSet = failResetAfterArchive(storage);
+    ui.get('new-count').fire('click');
+    restoreSet();
+    assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+    const oldId = JSON.parse(storage.get('register-counter:state')).clearId;
+    const reloaded = app(storage);
+    if (change === 'float') reloaded.enter('float', '15');
+    else {
+      reloaded.get('expected-plus-float').checked = true;
+      reloaded.get('expected-plus-float').fire('change');
+    }
+    assert.equal(JSON.parse(storage.get('register-counter:state')).clearId, null);
+    reloaded.get('new-count').fire('click');
+    const saved = JSON.parse(storage.get('register-counter:history'));
+    assert.equal(saved.length, 2, change);
+    assert.deepEqual(saved.map(entry => entry.totalCents), ['4000', '4000'], change);
+    assert.notEqual(saved[1].clearId, oldId, change);
+    if (change === 'float') assert.deepEqual(saved.map(entry => entry.floatText), ['10', '15']);
+    else assert.deepEqual(saved.map(entry => entry.expectedPlusFloat), [false, true]);
+  }
+});
