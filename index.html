@@ -636,6 +636,8 @@
     let clearIdSequence = 0;
     let pendingRestore = null;
     let pendingVerification = false;
+    let pendingAttemptRaw = null;
+    let verificationConflict = null;
     // Read the saved default once. It seeds only a no-snapshot load, never a
     // normal load and never the live float while a shift is open.
     let settings = readSettings();
@@ -945,6 +947,7 @@
         }
         if (unreadable) {
           byId('storage-notice').hidden = false;
+          pendingAttemptRaw = written;
           setPendingVerification(true);
           return 'unverified';
         }
@@ -991,6 +994,16 @@
         renderHistory();
         return;
       }
+      if (pendingVerification) {
+        if (event.key !== stateKey && event.key !== null) return;
+        try {
+          if (event.storageArea && event.storageArea !== localStorage) return;
+          const read = readSnapshot();
+          if (pendingAttemptRaw !== null && read.raw === pendingAttemptRaw) reconcilePending(read);
+          else showVerificationConflict(read);
+        } catch { /* Stay blocked until storage can be read. */ }
+        return;
+      }
       try {
         if (event.storageArea && event.storageArea !== localStorage) return;
         // Current storage supplies what Load theirs adopts; the event payload
@@ -1019,24 +1032,75 @@
       } catch { byId('storage-notice').hidden = false; }
     });
     byId('load-theirs').addEventListener('click', () => {
+      if (verificationConflict) {
+        const stored = verificationConflict;
+        try {
+          loadSnapshot(stored);
+          setPendingVerification(false);
+          byId('storage-conflict').hidden = true;
+          byId('storage-notice').hidden = true;
+          render();
+          showText('shift-status', '');
+        } catch {
+          verificationConflict = stored;
+          byId('storage-notice').hidden = false;
+        }
+        return;
+      }
       try {
         loadSnapshot(readSnapshot());
         byId('storage-notice').hidden = true;
       } catch { byId('storage-notice').hidden = false; }
     });
     byId('keep-mine').addEventListener('click', () => {
+      if (verificationConflict) {
+        dirty = true;
+        const outcome = writeSnapshot(true);
+        if (outcome === 'saved') {
+          verificationConflict = null;
+          setPendingVerification(false);
+          byId('storage-conflict').hidden = true;
+          render();
+          showText('shift-status', '');
+        } else if (outcome === 'unverified') {
+          showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
+        } else {
+          byId('storage-conflict').hidden = false;
+          byId('keep-mine').disabled = false;
+          byId('load-theirs').disabled = false;
+        }
+        return;
+      }
       if (pendingVerification) return;
       save(true);
       render();
     });
+    function reconcilePending(read) {
+      loadSnapshot(read);
+      setPendingVerification(false);
+      byId('storage-conflict').hidden = true;
+      byId('storage-notice').hidden = true;
+      render();
+      showText('shift-status', '');
+    }
+    function showVerificationConflict(read) {
+      verificationConflict = read;
+      byId('storage-conflict').hidden = false;
+      setPendingVerification(true);
+      byId('keep-mine').disabled = false;
+      byId('load-theirs').disabled = false;
+      byId('verification-pending-message').textContent =
+        'This tab could not verify its last save, and storage holds a different count. Choose Load theirs or Keep mine to reconcile.';
+    }
     byId('verification-retry').addEventListener('click', () => {
       if (!pendingVerification) return;
       try {
         const read = readSnapshot();
-        loadSnapshot(read);
-        setPendingVerification(false);
-        render();
-        showText('shift-status', '');
+        if (pendingAttemptRaw !== null && read.raw === pendingAttemptRaw) {
+          reconcilePending(read);
+        } else {
+          showVerificationConflict(read);
+        }
       } catch {
         byId('verification-pending-message').textContent =
           'Storage is still unreadable. Reload this tab to check the register.';
@@ -1095,6 +1159,10 @@
     function setPendingVerification(pending) {
       pendingVerification = pending;
       byId('verification-pending').hidden = !pending;
+      if (!pending) {
+        pendingAttemptRaw = null;
+        verificationConflict = null;
+      }
       if (pending) {
         byId('verification-pending-message').textContent =
           'This tab could not verify its last save. Editing is paused until the saved count can be read again. Reload the tab if retry keeps failing.';

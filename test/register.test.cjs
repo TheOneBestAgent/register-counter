@@ -1794,3 +1794,84 @@ test('an unverified save blocks edits until storage is re-read', () => {
   ui.enter('b1-count', '1');
   assert.equal(ui.get('total').textContent, '$1.00');
 });
+
+function blockStateReadBack(storage, onSecondWrite = false) {
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let blockReads = false;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && (onSecondWrite ? ++stateWrites === 2 : true)) blockReads = true;
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && blockReads) throw new Error('denied');
+    return get(key);
+  };
+  return () => { storage.set = set; storage.get = get; };
+}
+test('Retry with a matching stored snapshot resumes the attempted shift', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('b5-count', '1');
+  const restoreStorage = blockStateReadBack(storage);
+  ui.enter('b1-count', '2');
+  restoreStorage();
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('total').textContent, '$47.00');
+  ui.get('verification-retry').fire('click');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('total').textContent, '$47.00');
+  assert.equal(ui.get('storage-conflict').hidden, true);
+});
+test('Retry with a different stored snapshot keeps the attempt and offers a choice', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('b5-count', '1');
+  const restoreStorage = blockStateReadBack(storage);
+  ui.enter('b1-count', '2');
+  restoreStorage();
+  const foreign = snapshotRaw(99, { b20: 2 });
+  storage.set('register-counter:state', foreign);
+  ui.get('verification-retry').fire('click');
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('total').textContent, '$47.00');
+  assert.equal(storage.get('register-counter:state'), foreign);
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(ui.get('keep-mine').disabled, false);
+  assert.equal(ui.get('load-theirs').disabled, false);
+  ui.get('load-theirs').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('storage-conflict').hidden, true);
+});
+test('Retry mismatch Keep mine persists the attempted shift', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('b5-count', '1');
+  const restoreStorage = blockStateReadBack(storage);
+  ui.enter('b1-count', '2');
+  restoreStorage();
+  storage.set('register-counter:state', snapshotRaw(99, { b20: 2 }));
+  ui.get('verification-retry').fire('click');
+  ui.get('keep-mine').fire('click');
+  assert.equal(ui.get('total').textContent, '$47.00');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('storage-conflict').hidden, true);
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.b20.count, '2');
+  assert.equal(saved.count.rows.b5.count, '1');
+  assert.equal(saved.count.rows.b1.count, '2');
+});
+test('a foreign storage event during pending offers the same choice', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('b5-count', '1');
+  const restoreStorage = blockStateReadBack(storage);
+  ui.enter('b1-count', '2');
+  restoreStorage();
+  const foreign = snapshotRaw(99, { b20: 2 });
+  storage.set('register-counter:state', foreign);
+  ui.storageEvent({ key: 'register-counter:state' });
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('total').textContent, '$47.00');
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(storage.get('register-counter:state'), foreign);
+});
