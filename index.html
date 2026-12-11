@@ -51,6 +51,7 @@
   .pulls th:nth-child(3) { width: 20%; }
   .pulls { margin: 16px 0; }
   .shift-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  #save-shift-status { margin: 8px 0 0; flex-basis: 100%; }
   #history-list { margin: 0; padding-left: 1.2em; }
   #history-list li { margin-bottom: 12px; }
   #history-list button { margin-top: 6px; }
@@ -153,6 +154,7 @@
         <button type="button" id="save-shift">Save shift</button>
         <button type="button" id="toggle-history" aria-expanded="false">Past shifts (0)</button>
       </div>
+      <p class="hint" id="save-shift-status" role="status" hidden></p>
       <section class="panel" id="history" aria-labelledby="history-heading" hidden>
         <h2 id="history-heading">Past shifts</h2>
         <ul id="history-list"></ul>
@@ -562,6 +564,7 @@
     const floatInput = byId('float');
     const expectedInput = byId('expected');
     const copyButton = byId('copy');
+    const saveShiftButton = byId('save-shift');
     const integer = new Intl.NumberFormat('en-US');
     const rows = [];
     const pullBody = byId('pulls').tBodies[0];
@@ -854,6 +857,13 @@
       return `${difference(expected.overShortCents)}${target}${suffix}`;
     }
 
+    function saveShiftBlockedMessage({ invalidIds, unfinishedIds }) {
+      const parts = [];
+      if (invalidIds.length) parts.push(`fix ${invalidIds.length} invalid ${invalidIds.length === 1 ? 'row' : 'rows'}`);
+      if (unfinishedIds.length) parts.push(`finish ${unfinishedIds.length} unfinished ${unfinishedIds.length === 1 ? 'row' : 'rows'}`);
+      return parts.length ? `Can't save this shift yet: ${parts.join(' and ')}.` : '';
+    }
+
     function renderRow({ denom, fields }) {
       const state = count.rows[denom.id];
       const row = result.rows[denom.id];
@@ -953,6 +963,9 @@
       const banner = byId('banner-over-short');
       banner.className = byId('over-short').className;
       showText('banner-over-short', overShortText);
+      const blockedSave = saveShiftBlockedMessage(result);
+      saveShiftButton.disabled = !!blockedSave;
+      showText('save-shift-status', blockedSave);
     }
 
     function announce(prefix = '') {
@@ -1073,7 +1086,7 @@
             const row = result.rows[id];
             // A derived Loose field must not keep stale typed text when Amount
             // is authoritative but invalid. Restore what the model displays.
-            if (state.anchor === 'amount' && !row.ok) {
+            if (name === 'count' && state.anchor === 'amount' && !row.ok) {
               input.value = row.display.count;
               return;
             }
@@ -1328,8 +1341,12 @@
       copyTimer = setTimeout(() => { copyButton.textContent = 'Copy summary'; }, 2000);
     });
 
-    const saveShiftButton = byId('save-shift');
     saveShiftButton.addEventListener('click', () => {
+      const blocked = saveShiftBlockedMessage(result);
+      if (blocked) {
+        showText('save-shift-status', blocked);
+        return;
+      }
       const entry = {
         savedAt: new Date().toISOString(),
         count: normalizeCount(count),
@@ -1342,6 +1359,7 @@
       history = outcome.history;
       renderHistory();
       saveShiftButton.textContent = outcome.saved ? 'Saved' : 'Save failed';
+      showText('save-shift-status', outcome.saved ? 'Shift saved.' : 'Save failed; the shift is still shown in Past shifts.');
       setTimeout(() => { saveShiftButton.textContent = 'Save shift'; }, 2000);
     });
 

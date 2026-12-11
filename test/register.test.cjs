@@ -406,6 +406,25 @@ test('Save shift reports failure when its entry does not survive the write', () 
   assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
   assert.equal(ui.get('history-list').children.length, 1);
 });
+test('Save shift refuses invalid or unfinished rows with a named message', () => {
+  const ui = app();
+  ui.enter('c25-count', '20+');
+  assert.equal(ui.get('save-shift').disabled, true);
+  assert.match(ui.get('save-shift-status').textContent, /unfinished row/i);
+  ui.get('save-shift').fire('click');
+  assert.equal(ui.storage.get('register-counter:history'), undefined);
+  assert.notEqual(ui.get('save-shift').textContent, 'Saved');
+  ui.enter('c25-count', '20');
+  ui.enter('b1-count', 'bad');
+  assert.equal(ui.get('save-shift').disabled, true);
+  assert.match(ui.get('save-shift-status').textContent, /invalid row/i);
+  ui.get('save-shift').fire('click');
+  assert.equal(ui.storage.get('register-counter:history'), undefined);
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('save-shift').disabled, false);
+  ui.get('save-shift').fire('click');
+  assert.equal(JSON.parse(ui.storage.get('register-counter:history')).length, 1);
+});
 test('New count keeps Undo until the next deliberate count action', () => {
   const ui = app(); ui.enter('b20-count', '2');
   ui.get('new-count').fire('click');
@@ -473,6 +492,31 @@ test('typing Loose preserves invalid Amount until correction or intentional clea
   ui.enter('c5-amount', ''); ui.enter('c5-count', '4');
   assert.equal(ui.get('total').textContent, '$2.20');
   assert.equal(ui.get('c5-amount').attributes['aria-invalid'], undefined);
+});
+test('blurring Loose during an invalid Amount restores the derived display', () => {
+  const ui = app(); ui.enter('b1-count', '2'); ui.enter('c5-amount', '.07');
+  ui.enter('c5-count', '9');
+  assert.equal(ui.get('c5-count').value, '9');
+  ui.get('c5-count').blur();
+  assert.equal(ui.get('c5-count').value, '');
+  assert.equal(ui.get('c5-amount').value, '.07');
+  assert.equal(ui.get('c5-amount').attributes['aria-invalid'], 'true');
+  assert.equal(ui.get('total').textContent, '$2.00');
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('c5-count').value, '');
+  assert.equal(reloaded.get('c5-amount').value, '.07');
+  assert.equal(reloaded.get('c5-amount').attributes['aria-invalid'], 'true');
+});
+test('an unfinished Rolls field keeps its text when Amount is invalid', () => {
+  const ui = app(); ui.enter('b1-count', '2'); ui.enter('c25-amount', '.07');
+  ui.enter('c25-rolls', '1+');
+  ui.get('c25-rolls').blur();
+  assert.equal(ui.get('c25-rolls').value, '1+');
+  assert.equal(ui.get('c25-amount').value, '.07');
+  const saved = JSON.parse(ui.storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.c25.rolls, '1+');
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('c25-rolls').value, '1+');
 });
 test('UI rolls sync, invalid rolls block, and POS checkbox persists', () => {
   let ui = app(); ui.enter('c5-rolls', '1'); ui.enter('c5-amount', '3.00'); ui.enter('c5-rolls', '0');
@@ -761,4 +805,14 @@ test('stepper treats blank as zero and uses valid Amount-derived Loose despite s
   assert.equal(ui.get('c5-count').value, '3');
   assert.equal(ui.get('c5-amount').value, '0.15');
   assert.equal(ui.get('c5-count').attributes['aria-invalid'], undefined);
+});
+test('stepper does not discard an unfinished sum in count or rolls', () => {
+  const ui = app(); ui.enter('c25-count', '20+');
+  const saved = [...ui.storage];
+  ui.step('c25-count');
+  assert.equal(ui.get('c25-count').value, '20+');
+  assert.deepEqual([...ui.storage], saved);
+  ui.enter('c25-rolls', '1+');
+  ui.step('c25-rolls');
+  assert.equal(ui.get('c25-rolls').value, '1+');
 });
