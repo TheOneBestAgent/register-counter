@@ -29,10 +29,16 @@ function app(storage = new Map(), options = {}) {
   class Element {
     constructor(tag = 'div') {
       this.tagName = tag; this.children = []; this.value = ''; this.hidden = false;
-      this.dataset = {}; this.attributes = {}; this.listeners = {}; this.textContent = '';
+      this.dataset = {}; this.attributes = {}; this.listeners = {}; this._text = '';
+      this.textAssignments = 0;
       const classes = new Set();
       this.classList = { add: x => classes.add(x), remove: x => classes.delete(x),
         toggle: (x, yes) => yes ? classes.add(x) : classes.delete(x) };
+    }
+    get textContent() { return this._text; }
+    set textContent(value) {
+      this.textAssignments += 1;
+      this._text = String(value);
     }
     set id(value) { this._id = value; elements.set(value, this); }
     get id() { return this._id; }
@@ -46,6 +52,11 @@ function app(storage = new Map(), options = {}) {
     setAttribute(key, value) { this.attributes[key] = value; }
     removeAttribute(key) { delete this.attributes[key]; }
     addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler); }
+    click() { this.fire('click'); }
+    remove() {
+      if (!this.parent) return;
+      this.parent.children = this.parent.children.filter(child => child !== this);
+    }
     fire(type, extra = {}) {
       const event = { currentTarget: this, target: this, preventDefault() {}, ...extra };
       // Real clicks bubble. Walk the parent chain so delegated listeners see
@@ -82,14 +93,23 @@ function app(storage = new Map(), options = {}) {
   document.createElement = tag => new Element(tag);
   const windowListeners = {};
   const copied = [];
+  const downloads = [];
+  class Blob {
+    constructor(parts, options = {}) { this.parts = parts; this.type = options.type; }
+  }
+  const URL = {
+    createObjectURL(blob) { downloads.push(blob); return `blob:test/${downloads.length}`; },
+    revokeObjectURL() {}
+  };
   const context = vm.createContext({ navigator: { clipboard: { writeText: async value => { copied.push(value); } } },
     addEventListener: (type, handler) => { windowListeners[type] = handler; }, document, HTMLInputElement: Element, supportsBigInt: true,
+    Blob, URL,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(script('model'), context);
   if (options.defaultFloat !== undefined) context.RegisterModel.DEFAULT_FLOAT = options.defaultFloat;
   vm.runInContext(script('ui'), context);
-  return { storage, context, document, copied, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
+  return { storage, context, document, copied, downloads, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
       elements.get(id).focus();
@@ -138,6 +158,69 @@ test('leave in drawer follows the achievable pull, not the target deposit', () =
   const ui = app(); ui.enter('c25-count', '3'); ui.enter('float', '.20');
   assert.equal(ui.get('leave').textContent, '$0.25');
   assert.equal(ui.get('deposit').textContent, '$0.50 of $0.55 target');
+});
+test('pull splits read the drawer and open only the rolls that are actually needed', () => {
+  const build = (rolls, loose) => {
+    const count = M.emptyCount();
+    count.rows.c25.rolls = rolls;
+    count.rows.c25.count = loose;
+    return count;
+  };
+  const loose44 = M.compute(build('', '44'), '0');
+  const pull44 = loose44.deposit.pulls.find(pull => pull.id === 'c25');
+  assert.deepEqual([pull44.pieces, pull44.rolls, pull44.loose, pull44.opens], [44n, 0n, 44n, 0n]);
+  checkPull(loose44.deposit, loose44.rows);
+
+  const loose5 = M.compute(build('', '5'), '0');
+  const pull5 = loose5.deposit.pulls.find(pull => pull.id === 'c25');
+  assert.deepEqual([pull5.pieces, pull5.rolls, pull5.loose, pull5.opens], [5n, 0n, 5n, 0n]);
+  checkPull(loose5.deposit, loose5.rows);
+
+  // Two counted rolls plus three counted loose are exactly 83 pieces, so
+  // pulling all 83 needs no open. (The three loose are inventory, not a roll
+  // that has to be broken.)
+  const full = M.compute(build('2', '3'), '0');
+  const pull83 = full.deposit.pulls.find(pull => pull.id === 'c25');
+  assert.deepEqual([pull83.pieces, pull83.rolls, pull83.loose, pull83.opens], [83n, 2n, 3n, 0n]);
+  checkPull(full.deposit, full.rows);
+
+  // Two counted rolls with no loose: pulling 79 pieces must open one roll.
+  const opening = M.compute(build('2', ''), '.25');
+  const pull79 = opening.deposit.pulls.find(pull => pull.id === 'c25');
+  assert.deepEqual([pull79.pieces, pull79.rolls, pull79.loose, pull79.opens], [79n, 1n, 0n, 1n]);
+  checkPull(opening.deposit, opening.rows);
+});
+test('pull rows read rolls and loose from the counted row instead of dividing the pull', async () => {
+  const findPull = (instance, label) => {
+    const row = instance.get('pulls').tBodies[0].children.find(candidate => candidate.children[0].textContent === label);
+    return row?.children[2].textContent ?? '';
+  };
+  // 2 rolls (80) + 5 loose = 85 pieces = $21.25; a $10.00 float pulls $11.25
+  // as 45 pieces: one counted roll and five counted loose pieces.
+  const ui = app();
+  ui.enter('c25-rolls', '2'); ui.enter('c25-count', '5'); ui.enter('float', '10');
+  const pull = findPull(ui, '25¢');
+  assert.match(pull, /^45/);
+  assert.match(pull, /1 roll/);
+  assert.match(pull, /5 loose/);
+  assert.doesNotMatch(pull, /open/i);
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Pull: 25¢ ×45 \(1 roll \+ 5 loose\)/);
+  // 44 loose quarters with zero rolls stay loose.
+  const loose = app(); loose.enter('c25-count', '44'); loose.enter('float', '0');
+  assert.match(findPull(loose, '25¢'), /^44 · 44 loose$/);
+  assert.doesNotMatch(findPull(loose, '25¢'), /open/i);
+  // 5 loose quarters likewise.
+  const few = app(); few.enter('c25-count', '5'); few.enter('float', '0');
+  assert.match(findPull(few, '25¢'), /^5 · 5 loose$/);
+  assert.doesNotMatch(findPull(few, '25¢'), /open/i);
+  // Two counted rolls and no loose: pulling 79 pieces needs the smallest open.
+  const opening = app(); opening.enter('c25-rolls', '2'); opening.enter('float', '.25');
+  assert.match(findPull(opening, '25¢'), /^79 · 1 roll; open 1 roll$/);
+  // A bill has no roll: its pull is loose-only and never claims a split.
+  const bills = app(); bills.enter('b20-count', '3'); bills.enter('float', '0');
+  assert.match(findPull(bills, '$20'), /^3$/);
 });
 for (const denom of M.DENOMS.filter(d => d.roll)) {
   test(`${denom.label} rolls, counts and fixed amounts sync`, () => {
@@ -222,15 +305,38 @@ test('summary text is built from data with an exact stable string', async () => 
     '25¢: 3 → $0.75',
     'Total: $0.75',
     'Float: $0.20 · Leave: $0.25 · Deposit: $0.50 of $0.55 target',
-    'Pull: 25¢ ×2',
+    'Pull: 25¢ ×2 (2 loose)',
     'Pulls total $0.50; $0.05 short of the exact deposit, so adjust by hand.',
     'Expected: $0.75 · Balanced vs $0.75 expected'
   ].join('\n'));
 });
+test('Download JSON exports the current shift and its history as one payload', async () => {
+  const ui = app();
+  ui.enter('b20-count', '2'); ui.enter('float', '10');
+  ui.get('expected-plus-float').checked = true; ui.get('expected-plus-float').fire('change');
+  ui.get('save-shift').fire('click');
+  ui.get('download').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('download').textContent, 'Downloaded');
+  assert.equal(ui.downloads.length, 1);
+  assert.equal(ui.downloads[0].type, 'application/json');
+  const payload = JSON.parse(ui.downloads[0].parts.join(''));
+  assert.deepEqual(Object.keys(payload), ['state', 'history']);
+  assert.equal(payload.state.count.rows.b20.count, '2');
+  assert.equal(payload.state.floatText, '10');
+  assert.equal(payload.state.expectedPlusFloat, true);
+  assert.equal(payload.history.length, 1);
+  assert.equal(payload.history[0].totalCents, '4000');
+  assert.equal(payload.history[0].floatText, '10');
+  assert.doesNotMatch(JSON.stringify(payload), /password|secret|token/i);
+});
 const damageKey = 'register-counter:state:damaged';
 function damagedCopies(storage) {
   const raw = storage.get(damageKey);
-  return raw === undefined ? [] : JSON.parse(raw);
+  if (raw === undefined) return [];
+  const parsed = JSON.parse(raw);
+  if (Array.isArray(parsed)) return parsed;
+  return parsed && parsed.v === 1 && Array.isArray(parsed.copies) ? parsed.copies : [];
 }
 test('a damaged saved record is copied aside, reported, and the page stays usable', async () => {
   for (const damaged of ['{"v":1,"revision":4,oops', '{"v":2}']) {
@@ -280,6 +386,80 @@ test('distinct damaged records are preserved and identical repeats are not dupli
   const copies = damagedCopies(storage);
   assert.deepEqual(copies.map(entry => entry.raw), [first, second]);
   assert.ok(copies.every(entry => typeof entry.at === 'string'));
+});
+test('a legacy [] backup survives as a recovered record and the next backup keeps it', () => {
+  const storage = new Map([['register-counter:state:damaged', '[]']]);
+  const ui = app(storage);
+  assert.equal(ui.get('recovered-list').children.length, 1);
+  assert.equal(ui.get('recovered-list').children[0].children[1].textContent, '[]');
+  storage.set('register-counter:state', '{"v":1,"revision":4,oops');
+  const next = app(storage);
+  const copies = damagedCopies(storage);
+  assert.deepEqual(copies.map(entry => entry.raw), ['[]', '{"v":1,"revision":4,oops']);
+  assert.equal(next.get('recovered-list').children.length, 2);
+  const stored = JSON.parse(storage.get(damageKey));
+  assert.equal(stored.v, 1);
+  assert.ok(Array.isArray(stored.copies));
+});
+test('a marked recovery list keeps valid entries and filters malformed ones', () => {
+  const valid = { at: new Date(1700000000000).toISOString(), raw: '{"v":2}' };
+  const storage = new Map([['register-counter:state:damaged', JSON.stringify({
+    v: 1,
+    copies: [valid, null, { at: 1, raw: 'bad-at' }, { at: '', raw: 7 }, 'not an entry']
+  })]]);
+  const ui = app(storage);
+  assert.equal(ui.get('recovered-list').children.length, 1);
+  assert.equal(ui.get('recovered-list').children[0].children[1].textContent, '{"v":2}');
+});
+test('recovered records are listed in Past shifts with a preview and copy action, and survive reload', async () => {
+  const first = '{"v":1,"revision":4,"count":"' + 'x'.repeat(140);
+  const second = '{"v":2}';
+  const at = new Date(1700000000000).toISOString();
+  const later = new Date(1700000001000).toISOString();
+  const storage = new Map([['register-counter:state:damaged', JSON.stringify([
+    { at, raw: first },
+    { at: later, raw: second }
+  ])]]);
+  const ui = app(storage);
+  assert.equal(ui.get('toggle-history').disabled, false);
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (0) · 2 recovered');
+  ui.get('toggle-history').fire('click');
+  assert.equal(ui.get('recovered').hidden, false);
+  const items = ui.get('recovered-list').children;
+  assert.equal(items.length, 2);
+  assert.equal(items[0].children[0].textContent,
+    new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
+  const preview = items[0].children[1].textContent;
+  assert.ok(preview.startsWith('{"v":1'));
+  assert.match(preview, /…$/);
+  assert.ok(preview.length <= 101);
+  const copy = items[0].children.find(child => child.tagName === 'button');
+  copy.fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.copied.at(-1), first);
+  const reloaded = app(storage);
+  assert.equal(reloaded.get('toggle-history').textContent, 'Past shifts (0) · 2 recovered');
+  assert.equal(reloaded.get('recovered-list').children.length, 2);
+  const many = new Map([['register-counter:state:damaged', JSON.stringify(
+    Array.from({ length: 12 }, (_, index) => ({ at, raw: `bad-${index}` }))
+  )]]);
+  assert.equal(app(many).get('recovered-list').children.length, 10);
+});
+test('a damaged save appears under Recovered records and a damaged-key change refreshes the list', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const storage = new Map([['register-counter:state', damaged]]);
+  const ui = app(storage);
+  assert.match(ui.get('toggle-history').textContent, /1 recovered/);
+  ui.get('toggle-history').fire('click');
+  assert.equal(ui.get('recovered-list').children.length, 1);
+  storage.set('register-counter:state:damaged', JSON.stringify([
+    { at: new Date(1700000000000).toISOString(), raw: damaged },
+    { at: new Date(1700000001000).toISOString(), raw: '{"v":2}' }
+  ]));
+  ui.storageEvent({ key: 'register-counter:state:damaged' });
+  assert.equal(ui.get('recovered-list').children.length, 2);
+  assert.match(ui.get('toggle-history').textContent, /2 recovered/);
+  assert.equal(app(storage).get('recovered-list').children.length, 2);
 });
 test('a well-formed envelope with an invalid nested count is treated as damaged', () => {
   const counts = ['garbage', { v: 1, rows: { b1: { count: '1', rolls: '', amount: '', anchor: 'count' } } }];
@@ -656,8 +836,33 @@ function checkPull(p, rows) {
   let sum = 0n;
   for (const pull of p.pulls) {
     const denom = M.DENOMS.find(d => d.id === pull.id);
-    assert.ok(pull.pieces > 0n && pull.pieces <= rows[pull.id].pieces);
+    const row = rows[pull.id];
+    assert.ok(pull.pieces > 0n && pull.pieces <= row.pieces);
     assert.equal(pull.cents, pull.pieces * denom.cents); sum += pull.cents;
+    // A pull can only take rolls and loose pieces that were actually counted.
+    if (!denom.roll) {
+      assert.equal(pull.rolls, 0n);
+      assert.equal(pull.loose, pull.pieces);
+      assert.equal(pull.opens, 0n);
+      continue;
+    }
+    const roll = denom.roll;
+    const countedRolls = row.rolledPieces / roll;
+    const openPieces = pull.pieces - pull.rolls * roll - pull.loose;
+    assert.ok(pull.rolls <= countedRolls);
+    assert.ok(pull.loose <= row.loose);
+    assert.ok(pull.rolls + pull.opens <= countedRolls);
+    assert.ok(openPieces >= 0n);
+    if (pull.opens === 0n) {
+      assert.equal(openPieces, 0n);
+    } else {
+      assert.ok(openPieces > 0n && openPieces <= pull.opens * roll);
+      assert.equal(pull.opens, (openPieces + roll - 1n) / roll);
+    }
+    // The pull plus what stays in the drawer is still the counted total.
+    const remainingRolls = countedRolls - pull.rolls - pull.opens;
+    const remainingLoose = row.loose - pull.loose + pull.opens * roll - openPieces;
+    assert.equal(remainingRolls * roll + remainingLoose, row.pieces - pull.pieces);
   }
   assert.equal(sum, p.pulledCents); assert.equal(sum + p.remainderCents, p.depositCents);
 }
@@ -1177,6 +1382,65 @@ test('the plus control also appends to rolls and never fires on the Amount field
   assert.equal(ui.get('b1-amount').value, '1.00');
   assert.equal(ui.document.activeElement, ui.get('b1-amount'));
   assert.equal(ui.get('total').textContent, '$1.00');
+});
+
+test('thinking out loud stays quiet until a blur, a discrete action or an explicit request', () => {
+  const ui = app();
+  const region = ui.get('announce');
+  ui.get('b20-count').focus();
+  ui.enter('b20-count', '2');
+  assert.equal(region.textContent, '');
+  assert.equal(region.textAssignments, 0);
+  ui.get('b20-count').blur();
+  assert.match(region.textContent, /^Total \$40\.00\./);
+  const afterBlur = region.textAssignments;
+  // The same blur twice must not re-announce an unchanged summary.
+  ui.get('b20-count').focus();
+  ui.get('b20-count').blur();
+  assert.equal(region.textAssignments, afterBlur);
+  // A stepper tap is discrete: it announces the new total once.
+  ui.step('b20-count');
+  assert.equal(ui.get('total').textContent, '$60.00');
+  assert.match(region.textContent, /^Total \$60\.00\./);
+  const afterStep = region.textAssignments;
+  ui.step('b20-count');
+  assert.equal(ui.get('total').textContent, '$80.00');
+  assert.equal(region.textAssignments, afterStep + 1);
+  // The cashier can ask for the total on demand.
+  region.textAssignments = 0;
+  ui.get('announce-total').fire('click');
+  assert.match(region.textContent, /^Total \$80\.00\./);
+  assert.ok(region.textAssignments > 0);
+});
+test('a settled announcement includes a new POS verdict when the total is unchanged', () => {
+  const ui = app();
+  ui.enter('b20-count', '1');
+  ui.enter('float', '0');
+  ui.enter('expected', '10');
+  ui.get('expected').blur();
+  assert.match(ui.get('announce').textContent, /Total \$20\.00/);
+  assert.match(ui.get('announce').textContent, /Over \$10\.00/);
+  const over = ui.get('announce').textContent;
+  ui.enter('expected', '20');
+  ui.get('expected').blur();
+  assert.notEqual(ui.get('announce').textContent, over);
+  assert.match(ui.get('announce').textContent, /Balanced vs \$20\.00 expected/);
+});
+test('announcements never write storage and a discrete confirm changes nothing else', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('c1-count', '600');
+  const set = storage.set.bind(storage);
+  let writes = 0;
+  storage.set = (key, value) => { writes += 1; return set(key, value); };
+  ui.get('c1-count').blur();
+  ui.get('announce-total').fire('click');
+  // Blur and the explicit total are announcements only.
+  assert.equal(writes, 0);
+  // A confirm is a count action, so its update saves once; the announcement
+  // after it does not add a second write.
+  ui.get('errors').fire('click', { target: ui.get('flag-c1').children.find(child => child.tagName === 'button') });
+  assert.equal(writes, 1);
+  assert.equal(ui.get('banner-flagged').hidden, true);
 });
 
 test('stepper buttons name the current denomination and field', () => {
@@ -1884,12 +2148,16 @@ test('Copy is unavailable while a reset is pending and matches after reconciliat
   restoreStorage();
   assert.equal(ui.get('verification-pending').hidden, false);
   assert.equal(ui.get('copy').disabled, true);
+  assert.equal(ui.get('download').disabled, true);
   ui.get('copy').fire('click');
+  ui.get('download').fire('click');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ui.copied.length, 0);
+  assert.equal(ui.downloads.length, 0);
   ui.get('verification-retry').fire('click');
   assert.equal(ui.get('verification-pending').hidden, true);
   assert.equal(ui.get('copy').disabled, false);
+  assert.equal(ui.get('download').disabled, false);
   ui.get('copy').fire('click');
   await new Promise(resolve => setImmediate(resolve));
   assert.match(ui.copied.at(-1), /Total: \$0\.00/);

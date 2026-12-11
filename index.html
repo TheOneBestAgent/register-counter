@@ -15,6 +15,7 @@
   h2 { margin: 0 0 16px; font-size: 20px; }
   .summary { background: #153b2d; color: white; padding: 20px 24px; border-radius: 16px; }
   .summary p { margin: 0; }
+  .summary button { margin-top: 10px; background: #ffffff; color: #153b2d; border-color: #9fe0b8; }
   #total { display: block; font-size: clamp(32px, 7vw, 50px); overflow-wrap: anywhere; }
   #excluded { margin-top: 8px; font-weight: 600; }
   .hint, .derived { color: #43594d; }
@@ -55,6 +56,11 @@
   #history-list { margin: 0; padding-left: 1.2em; }
   #history-list li { margin-bottom: 12px; }
   #history-list button { margin-top: 6px; }
+  #recovered { margin-top: 16px; border-top: 1px solid #d4ded5; padding-top: 16px; }
+  #recovered-list { margin: 0; padding-left: 1.2em; }
+  #recovered-list li { margin-bottom: 12px; }
+  #recovered-list button { margin-top: 6px; }
+  #recovered-list p { margin: 4px 0; overflow-wrap: anywhere; }
   input.flagged { border-color: #b7801c; background: #fff8e6; }
   #errors li { margin-bottom: 6px; }
   #errors li button { margin-left: 8px; min-height: 36px; padding: 4px 10px; }
@@ -108,6 +114,7 @@
       <p>Cash total</p>
       <strong id="total">$0.00</strong>
       <p id="pieces">0 coins · 0 bills</p>
+      <button type="button" id="announce-total">Announce total</button>
       <p id="excluded" hidden></p>
       <p id="banner-flagged" hidden></p>
       <p id="banner-over-short" hidden></p>
@@ -163,6 +170,7 @@
       </div>
       <div class="shift-actions">
         <button type="button" id="copy">Copy summary</button>
+        <button type="button" id="download">Download JSON</button>
         <button type="button" id="save-shift">Save shift</button>
         <button type="button" id="toggle-history" aria-expanded="false">Past shifts (0)</button>
       </div>
@@ -175,6 +183,11 @@
       <section class="panel" id="history" aria-labelledby="history-heading" hidden>
         <h2 id="history-heading">Past shifts</h2>
         <ul id="history-list"></ul>
+        <section id="recovered" aria-labelledby="recovered-heading" hidden>
+          <h2 id="recovered-heading">Recovered records</h2>
+          <p class="hint">Copies of saved data that could not be read. They stay in this browser until its site data is cleared.</p>
+          <ul id="recovered-list"></ul>
+        </section>
       </section>
     </section>
     <section class="panel" id="settings" aria-labelledby="settings-heading">
@@ -422,6 +435,39 @@
       };
     }
 
+    // One shape for a pull, built by both the greedy and the bounded search.
+    // A pull is a count of pieces; how it comes out of the drawer must be read
+    // from the counted row, never inferred by dividing the pull by the roll.
+    // Whole rolls and loose pieces are limited to what the row actually
+    // counted; only a remainder beyond both opens the smallest number of rolls.
+    function makePull(denom, pieces, row) {
+      const { id, cents, roll } = denom;
+      if (!roll) {
+        return {
+          id, pieces, cents: pieces * cents, rolls: 0n, loose: pieces,
+          opens: 0n, rollsToOpen: 0n, opensRoll: false, openPieces: 0n
+        };
+      }
+      const countedRolls = row.rolledPieces / roll;
+      const wholeRolls = pieces / roll;
+      const rolls = wholeRolls < countedRolls ? wholeRolls : countedRolls;
+      const afterRolls = pieces - rolls * roll;
+      const loose = afterRolls < row.loose ? afterRolls : row.loose;
+      const openPieces = pieces - rolls * roll - loose;
+      const opens = openPieces === 0n ? 0n : (openPieces + roll - 1n) / roll;
+      return {
+        id,
+        pieces,
+        cents: pieces * cents,
+        rolls,
+        loose,
+        opens,
+        rollsToOpen: opens,
+        opensRoll: opens > 0n,
+        openPieces
+      };
+    }
+
     function bestPull(rows, target, minimum) {
       // Every denomination divides $100. A pick is r pieces (worth < $100)
       // plus k-piece $100 blocks. For a fixed r, any number of blocks from
@@ -500,12 +546,13 @@
       }
       let blocksLeft = bestBlocks;
       const pulls = [];
-      for (const [i, { id, cents }] of largestFirst.entries()) {
+      for (const [i, denom] of largestFirst.entries()) {
+        const { id, cents } = denom;
         const k = block / cents;
         const capacity = (rows[id].pieces - residues[i]) / k;
         const used = capacity < blocksLeft ? capacity : blocksLeft;
         const pieces = residues[i] + used * k;
-        if (pieces) pulls.push({ id, pieces, cents: pieces * cents });
+        if (pieces) pulls.push(makePull(denom, pieces, rows[id]));
         blocksLeft -= used;
       }
       return { pulls, pulledCents: bestCents };
@@ -516,14 +563,15 @@
       const belowFloatCents = totalCents < floatCents ? floatCents - totalCents : 0n;
       let remainderCents = depositCents;
       let pulls = [];
-      for (const { id, cents } of largestFirst) {
+      for (const denom of largestFirst) {
+        const { cents } = denom;
         if (remainderCents === 0n) break;
         const needed = remainderCents / cents;
-        const available = rows[id].pieces;
+        const available = rows[denom.id].pieces;
         const pieces = needed < available ? needed : available;
         if (pieces === 0n) continue;
         const pulled = pieces * cents;
-        pulls.push({ id, pieces, cents: pulled });
+        pulls.push(makePull(denom, pieces, rows[denom.id]));
         remainderCents -= pulled;
       }
       if (remainderCents) {
@@ -619,6 +667,7 @@
     const defaultFloatInput = byId('default-float');
     const expectedInput = byId('expected');
     const copyButton = byId('copy');
+    const downloadButton = byId('download');
     const saveShiftButton = byId('save-shift');
     const integer = new Intl.NumberFormat('en-US');
     const rows = [];
@@ -627,9 +676,10 @@
     let floatText = DEFAULT_FLOAT;
     let expectedPlusFloat = false;
     let result;
-    let announceTimer;
     let undoSnapshot;
     let copyTimer;
+    let downloadTimer;
+    let lastAnnouncement = '';
     let history = [];
     let clearId = null;
     let clearShift = null;
@@ -660,23 +710,41 @@
 
     // Count, float and POS mode are one atomic localStorage write. Old keys are
     // read only for migration; a new snapshot always takes precedence.
-    function backupDamaged(raw) {
-      const existing = localStorage.getItem(damagedKey);
-      let copies = [];
-      if (existing !== null) {
-        let parsed;
-        try { parsed = JSON.parse(existing); } catch { /* Older single-string backup. */ }
-        if (Array.isArray(parsed) && parsed.length) {
-          copies = parsed.filter(entry => entry && typeof entry === 'object' &&
-            typeof entry.raw === 'string' && (entry.at === undefined || typeof entry.at === 'string'));
-        } else {
-          // Keep a legacy raw backup (or an unusable value) as one entry.
-          copies = [{ at: '', raw: existing }];
-        }
+    function isRecoveryEntry(entry) {
+      return entry !== null && typeof entry === 'object' && !Array.isArray(entry) &&
+        typeof entry.raw === 'string' && (entry.at === undefined || typeof entry.at === 'string');
+    }
+
+    function damagedCopiesFrom(existing) {
+      if (existing === null) return [];
+      let parsed;
+      try { parsed = JSON.parse(existing); } catch { return [{ at: '', raw: existing }]; }
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) &&
+          parsed.v === 1 && Array.isArray(parsed.copies)) {
+        return parsed.copies.filter(isRecoveryEntry).slice(-DAMAGED_LIMIT);
       }
+      // Batch A wrote an unmarked list. Treat a bare array as a list only when
+      // it actually contains a recovery entry; a legacy raw backup can itself
+      // be JSON such as [] or [1,2], and must stay recoverable as one record.
+      if (Array.isArray(parsed) && parsed.some(isRecoveryEntry)) {
+        return parsed.filter(isRecoveryEntry).slice(-DAMAGED_LIMIT);
+      }
+      // Keep a legacy raw backup (or an unusable value) as one entry.
+      return [{ at: '', raw: existing }];
+    }
+
+    function readDamagedCopies() {
+      try { return damagedCopiesFrom(localStorage.getItem(damagedKey)); } catch { return []; }
+    }
+
+    function backupDamaged(raw) {
+      const copies = damagedCopiesFrom(localStorage.getItem(damagedKey));
       if (copies.some(entry => entry.raw === raw)) return;
       copies.push({ at: new Date().toISOString(), raw });
-      localStorage.setItem(damagedKey, JSON.stringify(copies.slice(-DAMAGED_LIMIT)));
+      localStorage.setItem(damagedKey, JSON.stringify({ v: 1, copies: copies.slice(-DAMAGED_LIMIT) }));
+      // The copy is already durable; a rendering problem must not make the
+      // backup look failed and block a later save.
+      try { renderHistory(); } catch { /* Keep the stored copy. */ }
     }
 
     function updateDamagedBanner() {
@@ -993,7 +1061,8 @@
     });
 
     addEventListener('storage', event => {
-      if (event.key !== null && event.key !== stateKey && event.key !== historyKey && ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
+      if (event.key !== null && event.key !== stateKey && event.key !== historyKey && event.key !== damagedKey &&
+          ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
       if (event.key === null) {
         // localStorage.clear() removes the history too; drop the cached list so
         // the next save cannot resurrect entries the clear removed.
@@ -1002,6 +1071,10 @@
       }
       if (event.key === historyKey) {
         history = readHistory();
+        renderHistory();
+        return;
+      }
+      if (event.key === damagedKey) {
         renderHistory();
         return;
       }
@@ -1236,12 +1309,11 @@
         floatInput, expectedInput, defaultFloatInput, plusFloatInput
       ];
       for (const input of inputs) input.disabled = pending;
-      for (const id of ['new-count', 'save-shift', 'undo', 'keep-mine', 'copy',
+      for (const id of ['new-count', 'save-shift', 'undo', 'keep-mine', 'copy', 'download', 'announce-total',
         'stepper-minus', 'stepper-plus-1', 'stepper-plus-5', 'stepper-plus-10', 'stepper-add', 'stepper-next']) {
         byId(id).disabled = pending;
       }
       if (pending) {
-        clearTimeout(announceTimer);
         hideStepper();
       }
       renderHistory();
@@ -1262,6 +1334,18 @@
     function amountLabel(pulled, target) {
       const achievable = formatCents(pulled);
       return pulled === target ? achievable : `${achievable} of ${formatCents(target)} target`;
+    }
+
+    function pullDetail(pull) {
+      const denom = DENOMS.find(({ id }) => id === pull.id);
+      if (!denom.roll) return '';
+      const rollLabel = count => `${integer.format(count)} ${count === 1n ? 'roll' : 'rolls'}`;
+      const parts = [];
+      if (pull.rolls) parts.push(rollLabel(pull.rolls));
+      if (pull.loose) parts.push(`${integer.format(pull.loose)} loose`);
+      let detail = parts.join(' + ');
+      if (pull.opens) detail += `${detail ? '; ' : ''}open ${rollLabel(pull.opens)}`;
+      return detail;
     }
 
     function depositLabel(deposit) {
@@ -1378,18 +1462,23 @@
       showText('below-float', belowFloatMessage(deposit));
       showText('remainder', remainderMessage(deposit));
 
-      const pulls = new Map(deposit.pulls.map(({ id, pieces }) => [id, pieces]));
+      const pulls = new Map(deposit.pulls.map(pull => [pull.id, pull]));
       pullBody.replaceChildren();
       for (const { id, label } of [...DENOMS].reverse()) {
         const { pieces } = counted[id];
         if (!pieces) continue;
-        const pull = pulls.get(id) ?? 0n;
+        const pull = pulls.get(id);
+        const pulled = pull ? pull.pieces : 0n;
         const line = pullBody.insertRow();
         const heading = document.createElement('th');
         heading.scope = 'row';
         heading.textContent = label;
         line.append(heading);
-        for (const value of [pieces, pull, pieces - pull]) line.insertCell().textContent = integer.format(value);
+        const detail = pull ? pullDetail(pull) : '';
+        const pullText = `${integer.format(pulled)}${detail ? ` · ${detail}` : ''}`;
+        for (const value of [integer.format(pieces), pullText, integer.format(pieces - pulled)]) {
+          line.insertCell().textContent = value;
+        }
       }
       byId('pulls').hidden = !pullBody.rows.length;
     }
@@ -1421,21 +1510,28 @@
       showText('save-shift-status', blockedSave);
     }
 
-    function announce(prefix = '') {
+    // Announce only a settled summary. Typing calls update() on every
+    // keystroke, but the live region waits for a blur, a discrete action or an
+    // explicit request. Identical text is never re-announced, and this
+    // function never writes storage.
+    function announce(prefix = '', force = false) {
       if (pendingVerification) return;
-      clearTimeout(announceTimer);
-      const { totalCents, invalidIds, unfinishedIds, deposit } = result;
+      const { totalCents, invalidIds, unfinishedIds, deposit, expected } = result;
       const excluded = invalidIds.length || unfinishedIds.length ? ` ${exclusion(invalidIds.length, unfinishedIds.length)}.` : '';
       const depositText = deposit ? ` Deposit ${depositLabel(deposit)}.` : '';
-      byId('announce').textContent = `${prefix}Total ${formatCents(totalCents)}.${excluded}${depositText}`;
+      const posText = expected.overShortCents === null ? '' : ` ${overShortMessage(result)}.`;
+      const text = `${prefix}Total ${formatCents(totalCents)}.${excluded}${depositText}${posText}`;
+      if (!force && text === lastAnnouncement) return;
+      lastAnnouncement = text;
+      const region = byId('announce');
+      if (force) region.textContent = '';
+      region.textContent = text;
     }
 
     function update() {
       if (applying || pendingVerification) return;
       render();
       save();
-      clearTimeout(announceTimer);
-      announceTimer = setTimeout(announce, 800);
     }
 
     function focusAndSelect(input) {
@@ -1545,22 +1641,24 @@
           input.addEventListener('blur', () => {
             if (pendingVerification) return;
             hideStepperSoon();
-            if (name === 'amount') return;
-            const state = count.rows[id];
-            const row = result.rows[id];
-            // A derived Loose field must not keep stale typed text when Amount
-            // is authoritative but invalid. Restore what the model displays.
-            if (name === 'count' && state.anchor === 'amount' && !row.ok) {
-              input.value = row.display.count;
-              return;
+            if (name !== 'amount') {
+              const state = count.rows[id];
+              const row = result.rows[id];
+              // A derived Loose field must not keep stale typed text when Amount
+              // is authoritative but invalid. Restore what the model displays.
+              if (name === 'count' && state.anchor === 'amount' && !row.ok) {
+                input.value = row.display.count;
+              } else if (input.value.includes('+')) {
+                // Collapse a typed sum (40+40+12) to its total once you leave
+                // the field. An unfinished sum is kept exactly as typed.
+                const parsed = parseCount(input.value);
+                if (!parsed.error && !parsed.unfinished) {
+                  input.value = state[name] = String(parsed.value);
+                  update();
+                }
+              }
             }
-            // Collapse a typed sum (40+40+12) to its total once you leave the field.
-            if (!input.value.includes('+')) return;
-            const parsed = parseCount(input.value);
-            // An unfinished sum is kept exactly as typed so it survives reload.
-            if (parsed.error || parsed.unfinished) return;
-            input.value = state[name] = String(parsed.value);
-            update();
+            announce();
           });
           fields[name] = input;
           line.insertCell().append(input);
@@ -1578,6 +1676,7 @@
       floatText = floatInput.value;
       update();
     });
+    floatInput.addEventListener('blur', () => announce());
     defaultFloatInput.value = settings.defaultFloat;
     showMoneyError(defaultFloatInput, '', '');
     function validateDefaultFloat() {
@@ -1622,6 +1721,7 @@
       }
       expectedPlusFloat = plusFloatInput.checked;
       update();
+      announce();
     });
     expectedInput.addEventListener('input', () => {
       if (pendingVerification) {
@@ -1631,6 +1731,7 @@
       count.expected = expectedInput.value;
       update();
     });
+    expectedInput.addEventListener('blur', () => announce());
 
     byId('errors').addEventListener('click', event => {
       if (pendingVerification) return;
@@ -1638,6 +1739,7 @@
       if (!id) return;
       count.confirmed[id] = confirmationKey(result.rows[id]);
       update();
+      announce();
       const next = byId('errors').querySelector('button[data-confirm]');
       const row = rows.find(({ denom }) => denom.id === id);
       (next ?? row.fields.count).focus();
@@ -1710,6 +1812,7 @@
       if (name !== 'rolls') state.anchor = 'count';
       fields[name].value = state[name];
       update();
+      announce();
       if (document.activeElement !== fields[name]) fields[name].focus();
     });
 
@@ -1725,6 +1828,7 @@
       const end = input.selectionEnd ?? start;
       input.value = input.value.slice(0, start) + '+' + input.value.slice(end);
       writeField(input, denom.id, name);
+      announce();
       if (document.activeElement !== input) input.focus();
       input.setSelectionRange(start + 1, start + 1);
     });
@@ -1882,6 +1986,39 @@
       showText('shift-status', '');
     });
 
+    // The download is the live shift plus the stored history: enough to keep a
+    // record of a shift outside this browser if site data is later cleared.
+    function exportPayload() {
+      return {
+        state: {
+          count: normalizeCount(count),
+          floatText,
+          expectedPlusFloat
+        },
+        history: readHistory()
+      };
+    }
+
+    function downloadFileName() {
+      const now = new Date();
+      const pad = number => String(number).padStart(2, '0');
+      return `register-counter-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}.json`;
+    }
+
+    function downloadJson() {
+      const text = JSON.stringify(exportPayload(), null, 2);
+      const blob = new Blob([text], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = downloadFileName();
+      link.rel = 'noopener';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+
     function summaryText() {
       const now = new Date();
       const pad = number => String(number).padStart(2, '0');
@@ -1913,7 +2050,10 @@
         if (belowFloat) lines.push(belowFloat);
         if (deposit.pulls.length) {
           const labels = new Map(DENOMS.map(({ id, label }) => [id, label]));
-          lines.push(`Pull: ${deposit.pulls.map(({ id, pieces }) => `${labels.get(id)} ×${pieces}`).join(', ')}`);
+          lines.push(`Pull: ${deposit.pulls.map(pull => {
+            const detail = pullDetail(pull);
+            return `${labels.get(pull.id)} ×${pull.pieces}${detail ? ` (${detail})` : ''}`;
+          }).join(', ')}`);
         }
         const remainder = remainderMessage(deposit);
         if (remainder) lines.push(remainder);
@@ -2041,6 +2181,42 @@
       firstCount.focus();
     });
 
+    function recoveredPreview(raw) {
+      const compact = raw.replace(/\s+/g, ' ').trim();
+      return compact.length > 100 ? `${compact.slice(0, 100)}…` : compact;
+    }
+
+    function renderRecovered() {
+      const list = byId('recovered-list');
+      const copies = readDamagedCopies();
+      list.replaceChildren();
+      for (const [index, copy] of copies.entries()) {
+        const item = document.createElement('li');
+        const when = document.createElement('strong');
+        when.textContent = copy.at
+          ? shiftTime(copy.at)
+          : 'Unknown time';
+        const preview = document.createElement('p');
+        preview.className = 'derived';
+        preview.textContent = recoveredPreview(copy.raw);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.copyRecovered = String(index);
+        button.textContent = 'Copy record';
+        button.addEventListener('click', async () => {
+          const copied = await copyText(copy.raw);
+          button.textContent = copied ? 'Copied' : 'Copy failed';
+          setTimeout(() => { button.textContent = 'Copy record'; }, 2000);
+        });
+        item.append(when);
+        item.append(preview);
+        item.append(button);
+        list.append(item);
+      }
+      byId('recovered').hidden = copies.length === 0;
+      return copies.length;
+    }
+
     function renderHistory() {
       const list = byId('history-list');
       list.replaceChildren();
@@ -2072,11 +2248,14 @@
         item.append(restore);
         list.append(item);
       }
+      const recoveredCount = renderRecovered();
       const toggle = byId('toggle-history');
-      toggle.textContent = `Past shifts (${history.length})`;
-      toggle.disabled = history.length === 0;
+      toggle.textContent = recoveredCount
+        ? `Past shifts (${history.length}) · ${recoveredCount} recovered`
+        : `Past shifts (${history.length})`;
+      toggle.disabled = history.length === 0 && recoveredCount === 0;
       const section = byId('history');
-      if (!history.length) section.hidden = true;
+      if (!history.length && !recoveredCount) section.hidden = true;
       toggle.setAttribute('aria-expanded', String(!section.hidden));
     }
 
@@ -2111,6 +2290,25 @@
       clearTimeout(copyTimer);
       copyButton.textContent = copied ? 'Copied' : 'Copy failed';
       copyTimer = setTimeout(() => { copyButton.textContent = 'Copy summary'; }, 2000);
+    });
+
+    byId('announce-total').addEventListener('click', () => {
+      if (pendingVerification) return;
+      // An explicit request may repeat the current total even when the last
+      // automatic announcement said the same thing.
+      announce('', true);
+    });
+
+    downloadButton.addEventListener('click', () => {
+      if (pendingVerification) return;
+      try {
+        downloadJson();
+        downloadButton.textContent = 'Downloaded';
+      } catch {
+        downloadButton.textContent = 'Download failed';
+      }
+      clearTimeout(downloadTimer);
+      downloadTimer = setTimeout(() => { downloadButton.textContent = 'Download JSON'; }, 2000);
     });
 
     saveShiftButton.addEventListener('click', () => {
