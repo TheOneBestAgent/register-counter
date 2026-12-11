@@ -309,6 +309,52 @@ test('distinct damaged records are preserved and identical repeats are not dupli
   assert.deepEqual(copies.map(entry => entry.raw), [first, second]);
   assert.ok(copies.every(entry => typeof entry.at === 'string'));
 });
+test('recovered records are listed in Past shifts with a preview and copy action, and survive reload', async () => {
+  const first = '{"v":1,"revision":4,"count":"' + 'x'.repeat(140);
+  const second = '{"v":2}';
+  const at = new Date(1700000000000).toISOString();
+  const later = new Date(1700000001000).toISOString();
+  const storage = new Map([['register-counter:state:damaged', JSON.stringify([
+    { at, raw: first },
+    { at: later, raw: second }
+  ])]]);
+  const ui = app(storage);
+  assert.equal(ui.get('toggle-history').disabled, false);
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (0) · 2 recovered');
+  ui.get('toggle-history').fire('click');
+  assert.equal(ui.get('recovered').hidden, false);
+  const items = ui.get('recovered-list').children;
+  assert.equal(items.length, 2);
+  assert.equal(items[0].children[0].textContent,
+    new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }));
+  const preview = items[0].children[1].textContent;
+  assert.ok(preview.startsWith('{"v":1'));
+  assert.match(preview, /…$/);
+  assert.ok(preview.length <= 101);
+  const copy = items[0].children.find(child => child.tagName === 'button');
+  copy.fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.copied.at(-1), first);
+  const reloaded = app(storage);
+  assert.equal(reloaded.get('toggle-history').textContent, 'Past shifts (0) · 2 recovered');
+  assert.equal(reloaded.get('recovered-list').children.length, 2);
+});
+test('a damaged save appears under Recovered records and a damaged-key change refreshes the list', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const storage = new Map([['register-counter:state', damaged]]);
+  const ui = app(storage);
+  assert.match(ui.get('toggle-history').textContent, /1 recovered/);
+  ui.get('toggle-history').fire('click');
+  assert.equal(ui.get('recovered-list').children.length, 1);
+  storage.set('register-counter:state:damaged', JSON.stringify([
+    { at: new Date(1700000000000).toISOString(), raw: damaged },
+    { at: new Date(1700000001000).toISOString(), raw: '{"v":2}' }
+  ]));
+  ui.storageEvent({ key: 'register-counter:state:damaged' });
+  assert.equal(ui.get('recovered-list').children.length, 2);
+  assert.match(ui.get('toggle-history').textContent, /2 recovered/);
+  assert.equal(app(storage).get('recovered-list').children.length, 2);
+});
 test('a well-formed envelope with an invalid nested count is treated as damaged', () => {
   const counts = ['garbage', { v: 1, rows: { b1: { count: '1', rolls: '', amount: '', anchor: 'count' } } }];
   for (const count of counts) {

@@ -56,6 +56,11 @@
   #history-list { margin: 0; padding-left: 1.2em; }
   #history-list li { margin-bottom: 12px; }
   #history-list button { margin-top: 6px; }
+  #recovered { margin-top: 16px; border-top: 1px solid #d4ded5; padding-top: 16px; }
+  #recovered-list { margin: 0; padding-left: 1.2em; }
+  #recovered-list li { margin-bottom: 12px; }
+  #recovered-list button { margin-top: 6px; }
+  #recovered-list p { margin: 4px 0; overflow-wrap: anywhere; }
   input.flagged { border-color: #b7801c; background: #fff8e6; }
   #errors li { margin-bottom: 6px; }
   #errors li button { margin-left: 8px; min-height: 36px; padding: 4px 10px; }
@@ -177,6 +182,11 @@
       <section class="panel" id="history" aria-labelledby="history-heading" hidden>
         <h2 id="history-heading">Past shifts</h2>
         <ul id="history-list"></ul>
+        <section id="recovered" aria-labelledby="recovered-heading" hidden>
+          <h2 id="recovered-heading">Recovered records</h2>
+          <p class="hint">Copies of saved data that could not be read. They stay in this browser until its site data is cleared.</p>
+          <ul id="recovered-list"></ul>
+        </section>
       </section>
     </section>
     <section class="panel" id="settings" aria-labelledby="settings-heading">
@@ -679,23 +689,28 @@
 
     // Count, float and POS mode are one atomic localStorage write. Old keys are
     // read only for migration; a new snapshot always takes precedence.
-    function backupDamaged(raw) {
-      const existing = localStorage.getItem(damagedKey);
-      let copies = [];
-      if (existing !== null) {
-        let parsed;
-        try { parsed = JSON.parse(existing); } catch { /* Older single-string backup. */ }
-        if (Array.isArray(parsed) && parsed.length) {
-          copies = parsed.filter(entry => entry && typeof entry === 'object' &&
-            typeof entry.raw === 'string' && (entry.at === undefined || typeof entry.at === 'string'));
-        } else {
-          // Keep a legacy raw backup (or an unusable value) as one entry.
-          copies = [{ at: '', raw: existing }];
-        }
+    function damagedCopiesFrom(existing) {
+      if (existing === null) return [];
+      let parsed;
+      try { parsed = JSON.parse(existing); } catch { return [{ at: '', raw: existing }]; }
+      if (Array.isArray(parsed)) {
+        return parsed.filter(entry => entry && typeof entry === 'object' &&
+          typeof entry.raw === 'string' && (entry.at === undefined || typeof entry.at === 'string'));
       }
+      // Keep a legacy raw backup (or an unusable value) as one entry.
+      return [{ at: '', raw: existing }];
+    }
+
+    function readDamagedCopies() {
+      try { return damagedCopiesFrom(localStorage.getItem(damagedKey)); } catch { return []; }
+    }
+
+    function backupDamaged(raw) {
+      const copies = damagedCopiesFrom(localStorage.getItem(damagedKey));
       if (copies.some(entry => entry.raw === raw)) return;
       copies.push({ at: new Date().toISOString(), raw });
       localStorage.setItem(damagedKey, JSON.stringify(copies.slice(-DAMAGED_LIMIT)));
+      renderHistory();
     }
 
     function updateDamagedBanner() {
@@ -1012,7 +1027,8 @@
     });
 
     addEventListener('storage', event => {
-      if (event.key !== null && event.key !== stateKey && event.key !== historyKey && ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
+      if (event.key !== null && event.key !== stateKey && event.key !== historyKey && event.key !== damagedKey &&
+          ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
       if (event.key === null) {
         // localStorage.clear() removes the history too; drop the cached list so
         // the next save cannot resurrect entries the clear removed.
@@ -1021,6 +1037,10 @@
       }
       if (event.key === historyKey) {
         history = readHistory();
+        renderHistory();
+        return;
+      }
+      if (event.key === damagedKey) {
         renderHistory();
         return;
       }
@@ -2091,6 +2111,42 @@
       firstCount.focus();
     });
 
+    function recoveredPreview(raw) {
+      const compact = raw.replace(/\s+/g, ' ').trim();
+      return compact.length > 100 ? `${compact.slice(0, 100)}…` : compact;
+    }
+
+    function renderRecovered() {
+      const list = byId('recovered-list');
+      const copies = readDamagedCopies();
+      list.replaceChildren();
+      for (const [index, copy] of copies.entries()) {
+        const item = document.createElement('li');
+        const when = document.createElement('strong');
+        when.textContent = copy.at
+          ? shiftTime(copy.at)
+          : 'Unknown time';
+        const preview = document.createElement('p');
+        preview.className = 'derived';
+        preview.textContent = recoveredPreview(copy.raw);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.copyRecovered = String(index);
+        button.textContent = 'Copy record';
+        button.addEventListener('click', async () => {
+          const copied = await copyText(copy.raw);
+          button.textContent = copied ? 'Copied' : 'Copy failed';
+          setTimeout(() => { button.textContent = 'Copy record'; }, 2000);
+        });
+        item.append(when);
+        item.append(preview);
+        item.append(button);
+        list.append(item);
+      }
+      byId('recovered').hidden = copies.length === 0;
+      return copies.length;
+    }
+
     function renderHistory() {
       const list = byId('history-list');
       list.replaceChildren();
@@ -2122,11 +2178,14 @@
         item.append(restore);
         list.append(item);
       }
+      const recoveredCount = renderRecovered();
       const toggle = byId('toggle-history');
-      toggle.textContent = `Past shifts (${history.length})`;
-      toggle.disabled = history.length === 0;
+      toggle.textContent = recoveredCount
+        ? `Past shifts (${history.length}) · ${recoveredCount} recovered`
+        : `Past shifts (${history.length})`;
+      toggle.disabled = history.length === 0 && recoveredCount === 0;
       const section = byId('history');
-      if (!history.length) section.hidden = true;
+      if (!history.length && !recoveredCount) section.hidden = true;
       toggle.setAttribute('aria-expanded', String(!section.hidden));
     }
 
