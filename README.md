@@ -16,6 +16,17 @@ npm test
 
 This runs `node --test test/`. The tests load `index.html`, run its counting model and UI, and check the results.
 
+The browser checks are separate and opt-in. They use `playwright-core` and a loopback static server:
+
+```sh
+npm install
+npx playwright-core install chromium
+npx playwright-core install webkit
+npm run test:browser
+```
+
+`npm test` itself stays dependency-free and never needs a browser.
+
 ## Where data is saved
 
 Everything is stored in the browser's `localStorage` for this file's origin, so it stays on that computer and browser profile:
