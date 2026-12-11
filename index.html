@@ -125,6 +125,10 @@
       <button type="button" id="dismiss-damaged">Dismiss</button>
     </div>
     <p class="hint" id="storage-notice" hidden>Autosave is unavailable in this browser. Don't close this tab until you're done.</p>
+    <div class="panel warning" id="verification-pending" role="alert" hidden>
+      <p id="verification-pending-message">This tab could not verify its last save. Editing is paused until the saved count can be read again. Reload the tab if retry keeps failing.</p>
+      <button type="button" id="verification-retry">Retry reading storage</button>
+    </div>
     <p class="hint" id="instructions">Type a count or an amount on any row. Rolls add to the row. If you typed an amount, it stays fixed when you change rolls, and the loose count adjusts. You can type sums like 40+40+12 in any count. Enter moves down the column. Left and right arrows step through rolls, then loose coins, then on to the next denomination.</p>
     <div class="tables" id="tables"></div>
     <ul id="errors" hidden></ul>
@@ -631,6 +635,7 @@
     let clearShift = null;
     let clearIdSequence = 0;
     let pendingRestore = null;
+    let pendingVerification = false;
     // Read the saved default once. It seeds only a no-snapshot load, never a
     // normal load and never the live float while a shift is open.
     let settings = readSettings();
@@ -940,6 +945,7 @@
         }
         if (unreadable) {
           byId('storage-notice').hidden = false;
+          setPendingVerification(true);
           return 'unverified';
         }
         if (readBack !== written) {
@@ -961,12 +967,13 @@
     }
 
     function save(force = false, requiredRaw = null) {
+      if (pendingVerification) return 'blocked';
       dirty = true;
       return writeSnapshot(force, requiredRaw);
     }
 
     addEventListener('beforeunload', event => {
-      if (!dirty) return;
+      if (!dirty && !pendingVerification) return;
       event.preventDefault();
       event.returnValue = '';
     });
@@ -1017,7 +1024,24 @@
         byId('storage-notice').hidden = true;
       } catch { byId('storage-notice').hidden = false; }
     });
-    byId('keep-mine').addEventListener('click', () => { save(true); render(); });
+    byId('keep-mine').addEventListener('click', () => {
+      if (pendingVerification) return;
+      save(true);
+      render();
+    });
+    byId('verification-retry').addEventListener('click', () => {
+      if (!pendingVerification) return;
+      try {
+        const read = readSnapshot();
+        loadSnapshot(read);
+        setPendingVerification(false);
+        render();
+        showText('shift-status', '');
+      } catch {
+        byId('verification-pending-message').textContent =
+          'Storage is still unreadable. Reload this tab to check the register.';
+      }
+    });
     byId('continue-damaged').addEventListener('click', () => {
       // The operator explicitly accepts replacing the damaged record after
       // exporting it. Retry the suspended Keep mine, but only if the record on
@@ -1066,6 +1090,26 @@
       const errorId = `${input.id}-error`;
       showText(errorId, error ? [label, error].filter(Boolean).join(' ') : '');
       setError(input, error ? errorId : '');
+    }
+
+    function setPendingVerification(pending) {
+      pendingVerification = pending;
+      byId('verification-pending').hidden = !pending;
+      if (pending) {
+        byId('verification-pending-message').textContent =
+          'This tab could not verify its last save. Editing is paused until the saved count can be read again. Reload the tab if retry keeps failing.';
+      }
+      const inputs = [
+        ...rows.flatMap(({ fields }) => Object.values(fields)),
+        floatInput, expectedInput, defaultFloatInput, plusFloatInput
+      ];
+      for (const input of inputs) input.disabled = pending;
+      for (const id of ['new-count', 'save-shift', 'undo', 'keep-mine',
+        'stepper-minus', 'stepper-plus-1', 'stepper-plus-5', 'stepper-plus-10', 'stepper-add', 'stepper-next']) {
+        byId(id).disabled = pending;
+      }
+      if (pending) hideStepper();
+      renderHistory();
     }
 
     function exclusion(invalidCount, unfinishedCount = 0) {
@@ -1251,7 +1295,7 @@
     }
 
     function update() {
-      if (applying) return;
+      if (applying || pendingVerification) return;
       render();
       save();
       clearTimeout(announceTimer);
@@ -1274,6 +1318,7 @@
     }
 
     function navigate(event, index, name) {
+      if (pendingVerification) return;
       if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.isComposing) return;
       const input = event.currentTarget;
       const fields = rows[index].fields;
@@ -1310,6 +1355,12 @@
     }
 
     function writeField(input, id, name) {
+      if (pendingVerification) {
+        const state = count.rows[id];
+        const derived = name !== 'rolls' && name !== state.anchor;
+        input.value = derived ? result.rows[id].display[name] : state[name];
+        return;
+      }
       const row = count.rows[id];
       // Loose typing cannot silently replace an invalid Amount entry.
       // Keep Amount authoritative until it is corrected or cleared.
@@ -1356,6 +1407,7 @@
           input.addEventListener('keydown', event => navigate(event, index, name));
           input.addEventListener('focus', () => showStepper(index, name));
           input.addEventListener('blur', () => {
+            if (pendingVerification) return;
             hideStepperSoon();
             if (name === 'amount') return;
             const state = count.rows[id];
@@ -1383,12 +1435,20 @@
 
     floatInput.value = floatText;
     floatInput.addEventListener('input', () => {
+      if (pendingVerification) {
+        floatInput.value = floatText;
+        return;
+      }
       floatText = floatInput.value;
       update();
     });
     defaultFloatInput.value = settings.defaultFloat;
     showMoneyError(defaultFloatInput, '', '');
     function validateDefaultFloat() {
+      if (pendingVerification) {
+        defaultFloatInput.value = settings.defaultFloat;
+        return null;
+      }
       const value = defaultFloatInput.value.trim();
       const parsed = value ? parseAmount(value) : { error: 'must be zero or more with up to two decimal places.' };
       showMoneyError(defaultFloatInput, parsed.error, value ? 'Default float' : '');
@@ -1420,15 +1480,24 @@
       commitDefaultFloat();
     });
     plusFloatInput.addEventListener('change', () => {
+      if (pendingVerification) {
+        plusFloatInput.checked = expectedPlusFloat;
+        return;
+      }
       expectedPlusFloat = plusFloatInput.checked;
       update();
     });
     expectedInput.addEventListener('input', () => {
+      if (pendingVerification) {
+        expectedInput.value = count.expected;
+        return;
+      }
       count.expected = expectedInput.value;
       update();
     });
 
     byId('errors').addEventListener('click', event => {
+      if (pendingVerification) return;
       const id = event.target.closest('button[data-confirm]')?.dataset.confirm;
       if (!id) return;
       count.confirmed[id] = confirmationKey(result.rows[id]);
@@ -1446,6 +1515,7 @@
 
     function showStepper(index, name) {
       clearTimeout(stepperTimer);
+      if (pendingVerification) return hideStepper();
       if (!coarse.matches || name === 'amount') return hideStepper();
       stepTarget = { index, name };
       const { label, roll } = rows[index].denom;
@@ -1476,6 +1546,7 @@
     // Keep focus (and the phone keyboard) on the field while tapping the toolbar.
     stepper.addEventListener('pointerdown', event => { if (event.target.closest('button')) event.preventDefault(); });
     stepper.addEventListener('click', event => {
+      if (pendingVerification) return;
       const button = event.target.closest('button');
       if (!button || !stepTarget) return;
       const { index, name } = stepTarget;
@@ -1509,7 +1580,7 @@
     // Phone keypads have no plus key. Append one at the caret using the same
     // field write as typing, so a sum like 40+40+12 is entered normally.
     byId('stepper-add').addEventListener('click', () => {
-      if (!stepTarget) return;
+      if (pendingVerification || !stepTarget) return;
       const { index, name } = stepTarget;
       if (name === 'amount') return;
       const { denom, fields } = rows[index];
@@ -1562,6 +1633,7 @@
     }
 
     function applyShift(next, message) {
+      if (pendingVerification) return 'blocked';
       const previous = { count, floatText, expectedPlusFloat, clearId, clearShift };
       // End the current edit before syncing the shift back to its inputs.
       if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
@@ -1598,6 +1670,7 @@
     }
 
     byId('new-count').addEventListener('click', () => {
+      if (pendingVerification) return;
       closeRestoreConfirm();
       if (!hasEntries()) {
         // Clearing an already empty count loses nothing, so keep any undo offer.
@@ -1639,7 +1712,7 @@
     });
 
     undoButton.addEventListener('click', () => {
-      if (!undoSnapshot) return;
+      if (pendingVerification || !undoSnapshot) return;
       const restored = applyShift({ ...undoSnapshot, clearId: null }, 'Count restored. ');
       if (restored === 'unverified') {
         showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
@@ -1772,6 +1845,7 @@
     }
 
     function restoreEntry(entry) {
+      if (pendingVerification) return;
       if (!hasEntries()) {
         closeRestoreConfirm();
         applyRestoreEntry(entry);
@@ -1785,6 +1859,7 @@
     }
 
     byId('restore-confirm-apply').addEventListener('click', () => {
+      if (pendingVerification) return;
       const entry = pendingRestore;
       if (!entry) return;
       byId('restore-confirm').hidden = true;
@@ -1833,6 +1908,7 @@
         restore.type = 'button';
         restore.dataset.restoreHistory = String(index);
         restore.textContent = 'Restore';
+        restore.disabled = pendingVerification;
         restore.addEventListener('click', () => restoreEntry(entry));
         item.append(when);
         item.append(totals);
@@ -1881,6 +1957,7 @@
     });
 
     saveShiftButton.addEventListener('click', () => {
+      if (pendingVerification) return;
       const blocked = saveShiftBlockedMessage(result);
       if (blocked) {
         showText('save-shift-status', blocked);
@@ -1902,6 +1979,7 @@
     });
 
     byId('restore-confirm').hidden = true;
+    byId('verification-pending').hidden = true;
     render();
     renderHistory();
     byId('counter').hidden = false;

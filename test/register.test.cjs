@@ -1743,3 +1743,54 @@ test('a changed float or POS mode with the same rows and total is a new clear at
     else assert.deepEqual(saved.map(entry => entry.expectedPlusFloat), [false, true]);
   }
 });
+
+test('an unverified save blocks edits until storage is re-read', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let blockReads = false;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && ++stateWrites === 2) blockReads = true;
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && blockReads) throw new Error('denied');
+    return get(key);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set; storage.get = get;
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.match(ui.get('verification-pending-message').textContent, /verify|reload/i);
+  assert.equal(ui.get('b1-count').disabled, true);
+  assert.equal(ui.get('new-count').disabled, true);
+  assert.equal(ui.get('keep-mine').disabled, true);
+  const historyBefore = storage.get('register-counter:history');
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('b1-count').value, '');
+  ui.get('new-count').fire('click');
+  assert.equal(storage.get('register-counter:history'), historyBefore);
+  ui.step('b1-count');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  ui.get('keep-mine').fire('click');
+  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b1.count, '');
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('restore-confirm').hidden, true);
+  assert.equal(ui.get('total').textContent, '$40.00');
+  const leaving = { preventDefault() { this.prevented = true; } };
+  ui.event('beforeunload', leaving);
+  assert.equal(leaving.prevented, true);
+  ui.get('verification-retry').fire('click');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(ui.get('float').value, '300.00');
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('total').textContent, '$1.00');
+});
