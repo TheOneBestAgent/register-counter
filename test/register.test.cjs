@@ -48,7 +48,14 @@ function app(storage = new Map(), options = {}) {
     addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler); }
     fire(type, extra = {}) {
       const event = { currentTarget: this, target: this, preventDefault() {}, ...extra };
-      for (const handler of this.listeners[type] ?? []) handler(event);
+      // Real clicks bubble. Walk the parent chain so delegated listeners see
+      // the same event after the target's own handler runs.
+      let node = this;
+      while (node) {
+        event.currentTarget = node;
+        for (const handler of node.listeners[type] ?? []) handler(event);
+        node = node.parent;
+      }
     }
     focus() {
       const previous = document.activeElement;
@@ -58,6 +65,7 @@ function app(storage = new Map(), options = {}) {
     }
     blur() { document.activeElement = null; this.fire('blur'); }
     select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     closest(selector) { return this.tagName === 'button' && selector.startsWith('button') ? this : null; }
     contains(element) { return element === this || this.children.some(child => child.contains(element)); }
   }
@@ -65,6 +73,10 @@ function app(storage = new Map(), options = {}) {
     const element = new Element(); element.id = match[1];
   }
   elements.get('pulls').tBodies = [new Element('tbody')];
+  for (const id of ['stepper-minus', 'stepper-plus-1', 'stepper-plus-5', 'stepper-plus-10', 'stepper-add', 'stepper-next']) {
+    elements.get(id).tagName = 'button';
+    elements.get(id).parent = elements.get('stepper');
+  }
   document.body = new Element('body');
   document.getElementById = id => elements.get(id);
   document.createElement = tag => new Element(tag);
@@ -75,6 +87,7 @@ function app(storage = new Map(), options = {}) {
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(script('model'), context);
+  if (options.defaultFloat !== undefined) context.RegisterModel.DEFAULT_FLOAT = options.defaultFloat;
   vm.runInContext(script('ui'), context);
   return { storage, context, document, copied, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
@@ -1025,4 +1038,1086 @@ test('stepper does not discard an unfinished sum in count or rolls', () => {
   ui.enter('c25-rolls', '1+');
   ui.step('c25-rolls');
   assert.equal(ui.get('c25-rolls').value, '1+');
+});
+
+test('migration keeps a valid v1 snapshot unchanged and refuses unknown shapes', () => {
+  const valid = { v: 1, revision: 4, count: counted({ b20: 2 }), floatText: '12.50', expectedPlusFloat: true };
+  assert.deepEqual(M.migrate(valid), valid);
+  assert.equal(M.migrate(null), null);
+  assert.equal(M.migrate('not a snapshot'), null);
+  assert.equal(M.migrate({ ...valid, v: 2 }), null);
+  const badCount = { ...valid, count: { ...valid.count, rows: { ...valid.count.rows, b1: { count: '1' } } } };
+  assert.equal(M.migrate(badCount), null);
+  assert.equal(M.migrate({ ...valid, revision: 0 }), null);
+});
+test('a future snapshot version is reported damaged, backed up, and left raw', () => {
+  const future = JSON.stringify({ v: 2, revision: 7, count: counted({ b20: 2 }), floatText: '5.00', expectedPlusFloat: false });
+  const storage = new Map([['register-counter:state', future]]);
+  const ui = app(storage);
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(storage.get('register-counter:state'), future);
+  assert.ok(damagedCopies(storage).some(entry => entry.raw === future));
+});
+
+test('New count archives the cleared shift once and it survives a reload', () => {
+  const ui = app(); ui.enter('b20-count', '2'); ui.enter('float', '300');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('total').textContent, '$0.00');
+  const saved = JSON.parse(ui.storage.get('register-counter:history'));
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].cleared, true);
+  assert.equal(saved[0].totalCents, '4000');
+  assert.equal(saved[0].count.rows.b20.count, '2');
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  const label = ui.get('history-list').children[0].children.map(child => child.textContent).join(' ');
+  assert.match(label, /cleared/i);
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('toggle-history').textContent, 'Past shifts (1)');
+  const reloadedLabel = reloaded.get('history-list').children[0].children.map(child => child.textContent).join(' ');
+  assert.match(reloadedLabel, /cleared/i);
+});
+test('New count on an empty count archives nothing and keeps Undo as it was', () => {
+  const ui = app();
+  ui.get('new-count').fire('click');
+  assert.equal(ui.storage.get('register-counter:history'), undefined);
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (0)');
+  ui.enter('b5-count', '1'); ui.get('new-count').fire('click');
+  assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$5.00');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.equal(JSON.parse(ui.storage.get('register-counter:history')).length, 1);
+});
+
+test('one exported default float feeds every read path', () => {
+  assert.equal(M.DEFAULT_FLOAT, '300.00');
+  assert.doesNotMatch(script('ui'), /300\.00/);
+  assert.equal(app().get('float').value, M.DEFAULT_FLOAT);
+  const damaged = app(new Map([['register-counter:state', '{"v":2}']]), { defaultFloat: '123.45' });
+  assert.equal(damaged.get('float').value, '123.45');
+  const legacy = app(new Map([['register-counter:float', '42.00']]), { defaultFloat: '123.45' });
+  assert.equal(legacy.get('float').value, '42.00');
+  const noFloat = app(new Map(), { defaultFloat: '123.45' });
+  assert.equal(noFloat.get('float').value, '123.45');
+});
+
+test('clicking an invalid row jumps to the exact field and leaves its text alone', () => {
+  const ui = app();
+  ui.enter('c25-rolls', 'bad'); ui.enter('c5-count', 'bad'); ui.enter('b10-amount', '.01');
+  for (const [errorId, fieldId, value] of [
+    ['err-c25', 'c25-rolls', 'bad'], ['err-c5', 'c5-count', 'bad'], ['err-b10', 'b10-amount', '.01']
+  ]) {
+    ui.enter('b1-count', '1');
+    const left = ui.get('b1-count');
+    left.selectionStart = left.selectionEnd = 0;
+    ui.get(errorId).fire('click');
+    const input = ui.get(fieldId);
+    assert.equal(ui.document.activeElement, input, fieldId);
+    assert.equal(input.value, value, fieldId);
+    assert.equal(input.selectionStart, 0);
+    assert.equal(input.selectionEnd, value.length);
+    // The field the cashier just left keeps its own caret.
+    assert.equal(left.selectionStart, 0);
+    assert.equal(left.selectionEnd, 0);
+    assert.equal(left.value, '1');
+  }
+});
+test('an unfinished row jumps to its count or rolls field', () => {
+  const count = app(); count.enter('c25-count', '20+'); count.enter('b1-count', '2');
+  count.get('unfinished-c25').fire('click');
+  assert.equal(count.document.activeElement, count.get('c25-count'));
+  assert.equal(count.get('c25-count').value, '20+');
+  const rolls = app(); rolls.enter('c5-rolls', '1+'); rolls.enter('b1-count', '2');
+  rolls.get('unfinished-c5').fire('click');
+  assert.equal(rolls.document.activeElement, rolls.get('c5-rolls'));
+  assert.equal(rolls.get('c5-rolls').value, '1+');
+});
+test('a confirm button click still records the confirmation and moves focus', () => {
+  const ui = app(); ui.enter('c1-count', '600');
+  const item = ui.get('flag-c1');
+  const button = item.children.find(child => child.tagName === 'button');
+  ui.get('errors').fire('click', { target: button });
+  assert.equal(ui.get('banner-flagged').hidden, true);
+  assert.equal(ui.document.activeElement, ui.get('c1-count'));
+  const saved = JSON.parse(ui.storage.get('register-counter:state'));
+  assert.equal(saved.count.confirmed.c1, '0:600');
+});
+
+test('the plus control appends at the caret, keeps focus, and stays unfinished', () => {
+  const ui = app();
+  ui.enter('c25-count', '40');
+  const input = ui.get('c25-count');
+  ui.get('stepper-add').fire('click');
+  assert.equal(input.value, '40+');
+  assert.equal(ui.document.activeElement, input);
+  assert.equal(input.selectionStart, 3);
+  assert.equal(input.selectionEnd, 3);
+  assert.match(ui.get('excluded').textContent, /1 unfinished row/);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  input.value = '40+40'; input.fire('input');
+  assert.equal(ui.get('total').textContent, '$20.00');
+  ui.enter('c25-count', '4040');
+  input.selectionStart = input.selectionEnd = 2;
+  ui.get('stepper-add').fire('click');
+  assert.equal(input.value, '40+40');
+  assert.equal(ui.document.activeElement, input);
+  assert.equal(input.selectionStart, 3);
+  assert.equal(ui.get('total').textContent, '$20.00');
+});
+test('the plus control also appends to rolls and never fires on the Amount field', () => {
+  const ui = app();
+  ui.enter('c5-rolls', '1');
+  ui.get('stepper-add').fire('click');
+  assert.equal(ui.get('c5-rolls').value, '1+');
+  assert.equal(ui.document.activeElement, ui.get('c5-rolls'));
+  ui.enter('b1-amount', '1.00');
+  assert.equal(ui.get('stepper').hidden, true);
+  ui.get('stepper-add').fire('click');
+  assert.equal(ui.get('b1-amount').value, '1.00');
+  assert.equal(ui.document.activeElement, ui.get('b1-amount'));
+  assert.equal(ui.get('total').textContent, '$1.00');
+});
+
+test('stepper buttons name the current denomination and field', () => {
+  const ui = app();
+  ui.enter('b5-count', '1');
+  assert.equal(ui.get('stepper-minus').attributes['aria-label'], 'subtract 1 from the $5 loose count');
+  assert.equal(ui.get('stepper-plus-1').attributes['aria-label'], 'add 1 to the $5 loose count');
+  assert.equal(ui.get('stepper-plus-5').attributes['aria-label'], 'add 5 to the $5 loose count');
+  assert.equal(ui.get('stepper-plus-10').attributes['aria-label'], 'add 10 to the $5 loose count');
+  assert.equal(ui.get('stepper-add').attributes['aria-label'], 'add plus to the $5 loose count');
+  ui.enter('c25-rolls', '1');
+  assert.equal(ui.get('stepper-plus-5').attributes['aria-label'], 'add 5 to the 25¢ rolls');
+  ui.enter('c25-count', '1');
+  assert.equal(ui.get('stepper-plus-5').attributes['aria-label'], 'add 5 to the 25¢ loose count');
+  ui.enter('b20-count', '1');
+  assert.equal(ui.get('stepper-plus-5').attributes['aria-label'], 'add 5 to the $20 loose count');
+});
+
+function settingsStorage(defaultFloat) {
+  return new Map([['register-counter:settings', JSON.stringify({ v: 1, defaultFloat })]]);
+}
+test('a fresh install with a custom default float seeds that float', () => {
+  const ui = app(settingsStorage('250.00'));
+  assert.equal(ui.get('float').value, '250.00');
+  assert.equal(ui.get('default-float').value, '250.00');
+  assert.equal(ui.get('total').textContent, '$0.00');
+});
+test('changing the saved default leaves the live float, count and snapshot alone', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '1');
+  assert.equal(ui.get('float').value, '300.00');
+  ui.get('toast').hidden = true;
+  ui.enter('default-float', '250');
+  ui.get('default-float').fire('change');
+  assert.equal(ui.get('float').value, '300.00');
+  assert.equal(ui.get('total').textContent, '$20.00');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  const snapshot = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(snapshot.floatText, '300.00');
+  assert.equal(snapshot.count.rows.b20.count, '1');
+});
+test('absent, cleared or malformed settings fall back to DEFAULT_FLOAT', () => {
+  const fallbacks = [
+    undefined,
+    'not json',
+    JSON.stringify({ v: 2, defaultFloat: '250' }),
+    JSON.stringify({ v: 1, defaultFloat: 'nope' }),
+    JSON.stringify({ v: 1, defaultFloat: '' }),
+    JSON.stringify({ v: 1 })
+  ];
+  for (const raw of fallbacks) {
+    const storage = new Map();
+    if (raw !== undefined) storage.set('register-counter:settings', raw);
+    const ui = app(storage);
+    assert.equal(ui.get('float').value, M.DEFAULT_FLOAT);
+    assert.equal(ui.get('default-float').value, M.DEFAULT_FLOAT);
+  }
+});
+test('New count seeds the fresh shift from the configured default', () => {
+  const ui = app(settingsStorage('125.50'));
+  ui.enter('b20-count', '1');
+  assert.equal(ui.get('float').value, '125.50');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(ui.get('float').value, '125.50');
+});
+test('Undo after New count restores the previous float and count', () => {
+  const ui = app(); ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(ui.get('float').value, '300.00');
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  const saved = JSON.parse(ui.storage.get('register-counter:state'));
+  assert.equal(saved.floatText, '50');
+  assert.equal(saved.count.rows.b20.count, '2');
+});
+test('a malformed default field keeps the previous stored default and storage intact', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('default-float', '250');
+  ui.get('default-float').fire('change');
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  ui.enter('default-float', 'not money');
+  ui.get('default-float').fire('change');
+  assert.equal(ui.get('default-float').value, 'not money');
+  assert.equal(ui.get('default-float-error').hidden, false);
+  assert.match(ui.get('default-float-error').textContent, /must be zero or more/);
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  assert.equal(ui.get('float').value, '300.00');
+  ui.enter('b1-count', '1'); ui.get('new-count').fire('click');
+  assert.equal(ui.get('float').value, '250');
+  ui.enter('default-float', '0');
+  ui.get('default-float').fire('change');
+  assert.equal(ui.get('default-float-error').hidden, true);
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '0');
+});
+test('a saved default is never applied to a normal snapshot load', () => {
+  const storage = new Map(); const first = app(storage);
+  first.enter('b20-count', '1'); first.enter('float', '50');
+  storage.set('register-counter:settings', JSON.stringify({ v: 1, defaultFloat: '250.00' }));
+  const reloaded = app(storage);
+  assert.equal(reloaded.get('float').value, '50');
+  assert.equal(reloaded.get('default-float').value, '250.00');
+  assert.equal(reloaded.get('total').textContent, '$20.00');
+});
+
+test('New count keeps the live shift when its archive write fails', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const restore = failNextSet(storage, 'register-counter:history');
+  ui.get('new-count').fire('click');
+  restore();
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.match(ui.get('shift-status').textContent, /Nothing was cleared/);
+  assert.match(ui.get('shift-status').textContent, /Keep this tab open/i);
+  assert.equal(storage.get('register-counter:history'), undefined);
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (0)');
+  const snapshot = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(snapshot.count.rows.b20.count, '2');
+  assert.equal(snapshot.floatText, '50');
+});
+test('New count restores the screen when the reset write fails after a confirmed archive', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const set = storage.set.bind(storage);
+  let stateWrites = 0;
+  storage.set = (key, value) => {
+    if (key === 'register-counter:state' && ++stateWrites === 2) throw new Error('quota');
+    return set(key, value);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set;
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.match(ui.get('shift-status').textContent, /archived/i);
+  assert.match(ui.get('shift-status').textContent, /Keep this tab open/i);
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  const snapshot = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(snapshot.count.rows.b20.count, '2');
+  assert.equal(snapshot.floatText, '50');
+});
+test('a retry after a reset failure reuses the archived entry instead of duplicating it', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  const set = storage.set.bind(storage);
+  let stateWrites = 0;
+  storage.set = (key, value) => {
+    if (key === 'register-counter:state' && ++stateWrites === 2) throw new Error('quota');
+    return set(key, value);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set;
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  const pendingId = JSON.parse(storage.get('register-counter:state')).clearId;
+  assert.equal(typeof pendingId, 'string');
+  const reloaded = app(storage);
+  assert.equal(reloaded.get('total').textContent, '$40.00');
+  reloaded.get('new-count').fire('click');
+  assert.equal(reloaded.get('total').textContent, '$0.00');
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].cleared, true);
+  assert.equal(saved[0].clearId, pendingId);
+});
+
+test('two separate identical-total shifts both survive a clear', () => {
+  const storage = new Map(); const ui = app(storage);
+  for (const float of ['10', '15', '10']) {
+    ui.enter('b20-count', '2'); ui.enter('float', float);
+    ui.get('new-count').fire('click');
+    assert.equal(ui.get('total').textContent, '$0.00');
+  }
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 3);
+  assert.deepEqual(saved.map(entry => entry.floatText), ['10', '15', '10']);
+  assert.equal(new Set(saved.map(entry => entry.clearId)).size, 3);
+  assert.ok(saved.every(entry => entry.cleared === true && typeof entry.clearId === 'string'));
+});
+test('New count clears nothing when its clear-attempt identity cannot be saved', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const set = storage.set.bind(storage);
+  let armed = true;
+  storage.set = (key, value) => {
+    if (armed && key === 'register-counter:state') { armed = false; throw new Error('quota'); }
+    return set(key, value);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set;
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.equal(ui.storage.get('register-counter:history'), undefined);
+  assert.match(ui.get('shift-status').textContent, /Nothing was cleared/);
+  const snapshot = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(snapshot.count.rows.b20.count, '2');
+  assert.ok(snapshot.clearId === undefined || snapshot.clearId === null);
+});
+
+test('history entries preserve a missing float and POS mode', () => {
+  const good = {
+    savedAt: new Date(1700000000000).toISOString(), count: counted({ b1: 2 }),
+    totalCents: '200', pulledCents: '100', depositCents: '100', summary: 'S'
+  };
+  const clean = M.normalizeHistory([
+    good,
+    { ...good, floatText: '12.50', expectedPlusFloat: true },
+    { ...good, floatText: 3 },
+    { ...good, expectedPlusFloat: 'yes' }
+  ]);
+  assert.equal(clean.length, 2);
+  assert.equal(clean[0].floatText, null);
+  assert.equal(clean[0].expectedPlusFloat, null);
+  assert.equal(clean[1].floatText, '12.50');
+  assert.equal(clean[1].expectedPlusFloat, true);
+});
+test('history labels an incomplete total and names unfinished rows in its summary', async () => {
+  const ui = app();
+  ui.enter('c25-count', '20+'); ui.enter('b1-count', '2');
+  ui.get('new-count').fire('click');
+  const saved = JSON.parse(ui.storage.get('register-counter:history'));
+  assert.equal(saved.length, 1);
+  assert.match(saved[0].summary, /Unfinished — 25¢ count/);
+  const item = ui.get('history-list').children[0];
+  const text = item.children.map(child => child.textContent).join(' ');
+  assert.match(text, /Incomplete/i);
+  assert.match(text, /unfinished row/i);
+  const copy = item.children.find(child => child.tagName === 'button' && child.textContent === 'Copy summary');
+  copy.fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Unfinished — 25¢ count/);
+});
+test('Restore brings back a history entry count, float and POS mode with Undo protection', () => {
+  const ui = app();
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('expected-plus-float').checked = true; ui.get('expected-plus-float').fire('change');
+  ui.get('save-shift').fire('click');
+  const saved = JSON.parse(ui.storage.get('register-counter:history'));
+  assert.equal(saved[0].floatText, '50');
+  assert.equal(saved[0].expectedPlusFloat, true);
+  ui.get('new-count').fire('click');
+  ui.enter('b5-count', '1'); ui.enter('float', '10');
+  ui.get('expected-plus-float').checked = false; ui.get('expected-plus-float').fire('change');
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('restore-confirm').hidden, false);
+  assert.equal(ui.get('total').textContent, '$5.00');
+  ui.get('restore-confirm-apply').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(ui.get('expected-plus-float').checked, true);
+  assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$5.00');
+  assert.equal(ui.get('float').value, '10');
+  assert.equal(ui.get('expected-plus-float').checked, false);
+});
+
+test('one plus click bubbles but never runs the stepper step handler', () => {
+  const ui = app();
+  ui.enter('c25-count', '40+40');
+  const input = ui.get('c25-count');
+  input.selectionStart = 2; input.selectionEnd = 3;
+  // A real click runs the plus handler and then the delegated stepper handler
+  // on the same bubbling event.
+  ui.get('stepper-add').fire('click');
+  assert.equal(input.value, '40+40');
+  assert.equal(ui.get('total').textContent, '$20.00');
+  assert.equal(ui.document.activeElement, input);
+  assert.equal(ui.get('c25-count').attributes['aria-invalid'], undefined);
+});
+
+test('error messages are native controls that activate from the keyboard', () => {
+  const ui = app();
+  ui.enter('c25-rolls', 'bad'); ui.enter('c5-count', 'bad'); ui.enter('b1-count', '1');
+  for (const [controlId, fieldId] of [['err-c25', 'c25-rolls'], ['err-c5', 'c5-count']]) {
+    const control = ui.get(controlId);
+    assert.equal(control.tagName, 'button');
+    assert.equal(control.dataset.target, fieldId);
+    ui.enter('b1-count', '1');
+    control.fire('keydown', { key: 'Enter' });
+    assert.equal(ui.document.activeElement, ui.get(fieldId));
+    assert.equal(ui.get(fieldId).value, 'bad');
+    assert.equal(ui.get(fieldId).selectionStart, 0);
+    assert.equal(ui.get(fieldId).selectionEnd, 3);
+  }
+  const unfinished = app();
+  unfinished.enter('c25-count', '20+'); unfinished.enter('b1-count', '2');
+  const control = unfinished.get('unfinished-c25');
+  assert.equal(control.tagName, 'button');
+  assert.equal(control.dataset.target, 'c25-count');
+  control.fire('keydown', { key: 'Enter' });
+  assert.equal(unfinished.document.activeElement, unfinished.get('c25-count'));
+  assert.equal(unfinished.get('c25-count').value, '20+');
+});
+
+test('a partially typed invalid default persists nothing', () => {
+  const storage = new Map(); const ui = app(storage);
+  let writes = 0;
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === 'register-counter:settings') writes++;
+    return set(key, value);
+  };
+  ui.enter('default-float', '12');
+  assert.equal(storage.get('register-counter:settings'), undefined);
+  ui.enter('default-float', '12x');
+  assert.equal(ui.get('default-float-error').hidden, false);
+  assert.equal(storage.get('register-counter:settings'), undefined);
+  ui.get('default-float').fire('change');
+  assert.equal(storage.get('register-counter:settings'), undefined);
+  assert.equal(writes, 0);
+  assert.equal(ui.get('default-float-error').hidden, false);
+});
+test('a valid default commits once on change or Enter', () => {
+  const storage = new Map(); const ui = app(storage);
+  let writes = 0;
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === 'register-counter:settings') writes++;
+    return set(key, value);
+  };
+  ui.enter('default-float', '250');
+  assert.equal(storage.get('register-counter:settings'), undefined);
+  ui.get('default-float').fire('change');
+  assert.equal(writes, 1);
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  ui.get('default-float').fire('change');
+  ui.get('default-float').fire('keydown', { key: 'Enter' });
+  assert.equal(writes, 1);
+  ui.enter('b1-count', '1'); ui.get('new-count').fire('click');
+  assert.equal(ui.get('float').value, '250');
+  const entered = app(new Map());
+  entered.enter('default-float', '125');
+  entered.get('default-float').fire('keydown', { key: 'Enter' });
+  assert.equal(JSON.parse(entered.storage.get('register-counter:settings')).defaultFloat, '125');
+});
+test('a failed default write keeps the previous default active and stored', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('default-float', '250');
+  ui.get('default-float').fire('change');
+  const restore = failNextSet(storage, 'register-counter:settings');
+  ui.enter('default-float', '400');
+  ui.get('default-float').fire('change');
+  restore();
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  assert.equal(ui.get('default-float-error').hidden, false);
+  assert.match(ui.get('default-float-error').textContent, /could not be saved/i);
+  ui.enter('b1-count', '1'); ui.get('new-count').fire('click');
+  assert.equal(ui.get('float').value, '250');
+});
+
+test('an unreadable reset read-back reports unverified without claiming failed or cleared', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let blockReads = false;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && ++stateWrites === 2) blockReads = true;
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && blockReads) throw new Error('denied');
+    return get(key);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set; storage.get = get;
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.match(ui.get('shift-status').textContent, /unverified/i);
+  assert.match(ui.get('shift-status').textContent, /reload/i);
+  assert.doesNotMatch(ui.get('shift-status').textContent, /failed/i);
+  assert.doesNotMatch(ui.get('shift-status').textContent, /cleared/i);
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.b20.count, '');
+  assert.equal(saved.clearId, null);
+  const reloaded = app(storage);
+  assert.equal(reloaded.get('total').textContent, '$0.00');
+  assert.equal(reloaded.get('float').value, '300.00');
+});
+test('a one-time reset read-back error is reconciled by reading again', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let throwsLeft = 0;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && ++stateWrites === 2) throwsLeft = 1;
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && throwsLeft > 0) {
+      throwsLeft -= 1;
+      throw new Error('denied once');
+    }
+    return get(key);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set; storage.get = get;
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(ui.get('float').value, '300.00');
+  assert.equal(ui.get('toast').hidden, false);
+  assert.doesNotMatch(ui.get('shift-status').textContent, /unverified/i);
+});
+
+function restoreHistoryStorage() {
+  const entry = {
+    savedAt: new Date(1700000000000).toISOString(), count: counted({ b20: 2 }),
+    floatText: '50', expectedPlusFloat: false, totalCents: '4000',
+    pulledCents: '4000', depositCents: '4000', summary: 'Older shift'
+  };
+  return new Map([['register-counter:history', JSON.stringify([entry])]]);
+}
+test('Restore over a populated count archives the displaced shift first', () => {
+  const storage = restoreHistoryStorage(); const ui = app(storage);
+  ui.enter('b5-count', '1'); ui.enter('b1-count', '2'); ui.enter('float', '10');
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('restore-confirm').hidden, false);
+  assert.equal(ui.get('total').textContent, '$7.00');
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  ui.get('restore-confirm-apply').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 2);
+  const displaced = saved.find(entry => entry.cleared === true);
+  assert.equal(displaced.totalCents, '700');
+  assert.equal(displaced.floatText, '10');
+  assert.equal(typeof displaced.clearId, 'string');
+  const reloaded = app(storage);
+  assert.equal(reloaded.get('total').textContent, '$40.00');
+  assert.equal(reloaded.get('toggle-history').textContent, 'Past shifts (2)');
+});
+test('Restore over an empty count needs no confirmation and archives nothing', () => {
+  const storage = restoreHistoryStorage(); const ui = app(storage);
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('restore-confirm').hidden, true);
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+});
+test('a failed displaced-shift archive leaves the live count untouched', () => {
+  const storage = restoreHistoryStorage(); const ui = app(storage);
+  ui.enter('b5-count', '1'); ui.enter('b1-count', '2'); ui.enter('float', '10');
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  const restoreSet = failNextSet(storage, 'register-counter:history');
+  ui.get('restore-confirm-apply').fire('click');
+  restoreSet();
+  assert.equal(ui.get('total').textContent, '$7.00');
+  assert.equal(ui.get('float').value, '10');
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  assert.match(ui.get('shift-status').textContent, /Restore did not apply/i);
+  assert.equal(ui.get('restore-confirm').hidden, true);
+});
+
+function olderHistoryStorage(fields) {
+  const entry = {
+    savedAt: new Date(1700000000000).toISOString(), count: counted({ b20: 2 }),
+    totalCents: '4000', pulledCents: '4000', depositCents: '4000', summary: 'Older shift',
+    ...fields
+  };
+  return new Map([['register-counter:history', JSON.stringify([entry])]]);
+}
+test('an entry without float or POS mode restores the count without inventing a deposit', () => {
+  const storage = olderHistoryStorage({});
+  const ui = app(storage);
+  const item = ui.get('history-list').children[0];
+  assert.match(item.children.map(child => child.textContent).join(' '), /not saved/i);
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '');
+  assert.equal(ui.get('expected-plus-float').checked, false);
+  assert.equal(ui.get('deposit-plan').hidden, true);
+  assert.match(ui.get('shift-status').textContent, /float/i);
+  assert.match(ui.get('shift-status').textContent, /POS/i);
+  assert.match(ui.get('shift-status').textContent, /verify/i);
+});
+test('an entry with float and POS mode restores them exactly', () => {
+  const storage = olderHistoryStorage({ floatText: '10', expectedPlusFloat: true });
+  const ui = app(storage);
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('float').value, '10');
+  assert.equal(ui.get('expected-plus-float').checked, true);
+  assert.equal(ui.get('deposit-plan').hidden, false);
+  assert.doesNotMatch(ui.get('shift-status').textContent, /not saved|missing|verify/i);
+});
+
+function failResetAfterArchive(storage) {
+  const set = storage.set.bind(storage);
+  let stateWrites = 0;
+  storage.set = (key, value) => {
+    if (key === 'register-counter:state' && ++stateWrites === 2) throw new Error('quota');
+    return set(key, value);
+  };
+  return () => { storage.set = set; };
+}
+test('an edit after a failed reset archives separately from the old attempt', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '10');
+  const restoreSet = failResetAfterArchive(storage);
+  ui.get('new-count').fire('click');
+  restoreSet();
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  const oldId = JSON.parse(storage.get('register-counter:state')).clearId;
+  const reloaded = app(storage);
+  reloaded.enter('b5-count', '1'); reloaded.enter('b1-count', '2');
+  assert.equal(JSON.parse(storage.get('register-counter:state')).clearId, null);
+  reloaded.get('new-count').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved.map(entry => entry.totalCents).sort(), ['4000', '4700']);
+  assert.notEqual(saved[1].clearId, oldId);
+  assert.equal(reloaded.get('total').textContent, '$0.00');
+});
+test('a changed float or POS mode with the same rows and total is a new clear attempt', () => {
+  for (const change of ['float', 'plus']) {
+    const storage = new Map(); const ui = app(storage);
+    ui.enter('b20-count', '2'); ui.enter('float', '10');
+    const restoreSet = failResetAfterArchive(storage);
+    ui.get('new-count').fire('click');
+    restoreSet();
+    assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+    const oldId = JSON.parse(storage.get('register-counter:state')).clearId;
+    const reloaded = app(storage);
+    if (change === 'float') reloaded.enter('float', '15');
+    else {
+      reloaded.get('expected-plus-float').checked = true;
+      reloaded.get('expected-plus-float').fire('change');
+    }
+    assert.equal(JSON.parse(storage.get('register-counter:state')).clearId, null);
+    reloaded.get('new-count').fire('click');
+    const saved = JSON.parse(storage.get('register-counter:history'));
+    assert.equal(saved.length, 2, change);
+    assert.deepEqual(saved.map(entry => entry.totalCents), ['4000', '4000'], change);
+    assert.notEqual(saved[1].clearId, oldId, change);
+    if (change === 'float') assert.deepEqual(saved.map(entry => entry.floatText), ['10', '15']);
+    else assert.deepEqual(saved.map(entry => entry.expectedPlusFloat), [false, true]);
+  }
+});
+
+test('an unverified save blocks edits until storage is re-read', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let blockReads = false;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && ++stateWrites === 2) blockReads = true;
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && blockReads) throw new Error('denied');
+    return get(key);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set; storage.get = get;
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.match(ui.get('verification-pending-message').textContent, /verify|reload/i);
+  assert.equal(ui.get('b1-count').disabled, true);
+  assert.equal(ui.get('new-count').disabled, true);
+  assert.equal(ui.get('keep-mine').disabled, true);
+  const historyBefore = storage.get('register-counter:history');
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('b1-count').value, '');
+  ui.get('new-count').fire('click');
+  assert.equal(storage.get('register-counter:history'), historyBefore);
+  ui.step('b1-count');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  ui.get('keep-mine').fire('click');
+  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b1.count, '');
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('restore-confirm').hidden, true);
+  assert.equal(ui.get('total').textContent, '$40.00');
+  const leaving = { preventDefault() { this.prevented = true; } };
+  ui.event('beforeunload', leaving);
+  assert.equal(leaving.prevented, true);
+  ui.get('verification-retry').fire('click');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(ui.get('float').value, '300.00');
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('total').textContent, '$1.00');
+});
+
+function blockStateReadBack(storage, onSecondWrite = false) {
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let blockReads = false;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && (onSecondWrite ? ++stateWrites === 2 : true)) blockReads = true;
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && blockReads) throw new Error('denied');
+    return get(key);
+  };
+  return () => { storage.set = set; storage.get = get; };
+}
+test('Retry with a matching stored snapshot resumes the attempted shift', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('b5-count', '1');
+  const restoreStorage = blockStateReadBack(storage);
+  ui.enter('b1-count', '2');
+  restoreStorage();
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('total').textContent, '$47.00');
+  ui.get('verification-retry').fire('click');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('total').textContent, '$47.00');
+  assert.equal(ui.get('storage-conflict').hidden, true);
+});
+test('Retry with a different stored snapshot keeps the attempt and offers a choice', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('b5-count', '1');
+  const restoreStorage = blockStateReadBack(storage);
+  ui.enter('b1-count', '2');
+  restoreStorage();
+  const foreign = snapshotRaw(99, { b20: 2 });
+  storage.set('register-counter:state', foreign);
+  ui.get('verification-retry').fire('click');
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('total').textContent, '$47.00');
+  assert.equal(storage.get('register-counter:state'), foreign);
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(ui.get('keep-mine').disabled, false);
+  assert.equal(ui.get('load-theirs').disabled, false);
+  ui.get('load-theirs').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('storage-conflict').hidden, true);
+});
+test('Retry mismatch Keep mine persists the attempted shift', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('b5-count', '1');
+  const restoreStorage = blockStateReadBack(storage);
+  ui.enter('b1-count', '2');
+  restoreStorage();
+  storage.set('register-counter:state', snapshotRaw(99, { b20: 2 }));
+  ui.get('verification-retry').fire('click');
+  ui.get('keep-mine').fire('click');
+  assert.equal(ui.get('total').textContent, '$47.00');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('storage-conflict').hidden, true);
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.b20.count, '2');
+  assert.equal(saved.count.rows.b5.count, '1');
+  assert.equal(saved.count.rows.b1.count, '2');
+});
+test('a foreign storage event during pending offers the same choice', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('b5-count', '1');
+  const restoreStorage = blockStateReadBack(storage);
+  ui.enter('b1-count', '2');
+  restoreStorage();
+  const foreign = snapshotRaw(99, { b20: 2 });
+  storage.set('register-counter:state', foreign);
+  ui.storageEvent({ key: 'register-counter:state' });
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('total').textContent, '$47.00');
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(storage.get('register-counter:state'), foreign);
+});
+
+test('Copy is unavailable while a reset is pending and matches after reconciliation', async () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  const restoreStorage = blockStateReadBack(storage, true);
+  ui.get('new-count').fire('click');
+  restoreStorage();
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('copy').disabled, true);
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.copied.length, 0);
+  ui.get('verification-retry').fire('click');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('copy').disabled, false);
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Total: \$0\.00/);
+});
+test('a summary with an unfinished row keeps its text', async () => {
+  const ui = app();
+  ui.enter('c25-count', '20+'); ui.enter('b1-count', '2');
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Unfinished — 25¢ count: 20\+/);
+});
+
+function snapshotWith(entries, floatText, expectedPlusFloat = false, revision = 99) {
+  return JSON.stringify({ v: 1, revision, count: counted(entries), floatText, expectedPlusFloat });
+}
+test('a pending reset names both candidates and applies the attempted reset in full', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '10');
+  const restoreStorage = blockStateReadBack(storage, true);
+  ui.get('new-count').fire('click');
+  restoreStorage();
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '10');
+  storage.set('register-counter:state', snapshotWith({ b20: 2 }, '10'));
+  ui.get('verification-retry').fire('click');
+  const message = ui.get('storage-conflict-message').textContent;
+  assert.match(message, /Your reset to a cleared count: \$0\.00 total, \$300\.00 float/);
+  assert.match(message, /Stored count: \$40\.00 total, \$10\.00 float/);
+  assert.equal(ui.get('keep-mine').textContent, 'Keep your reset to a cleared count');
+  assert.equal(ui.get('load-theirs').textContent, 'Keep stored count');
+  ui.get('keep-mine').fire('click');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('storage-conflict').hidden, true);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(ui.get('float').value, '300.00');
+  assert.equal(ui.get('b1-count').disabled, false);
+  assert.match(ui.get('below-float').textContent, /\$300\.00/);
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.floatText, '300.00');
+  assert.equal(saved.count.rows.b20.count, '');
+});
+test('choosing the stored count after a pending reset applies its float and POS mode everywhere', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '10');
+  ui.get('expected-plus-float').checked = true;
+  ui.get('expected-plus-float').fire('change');
+  const restoreStorage = blockStateReadBack(storage, true);
+  ui.get('new-count').fire('click');
+  restoreStorage();
+  storage.set('register-counter:state', snapshotWith({ b20: 2 }, '10', false));
+  ui.get('verification-retry').fire('click');
+  ui.get('load-theirs').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '10');
+  assert.equal(ui.get('expected-plus-float').checked, false);
+  assert.match(ui.get('deposit').textContent, /\$30\.00 target/);
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('storage-conflict').hidden, true);
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.floatText, '10');
+  assert.equal(saved.count.rows.b20.count, '2');
+});
+test('a pending Restore names and applies its attempted count with a differing float', () => {
+  const storage = restoreHistoryStorage(); const ui = app(storage);
+  ui.enter('b5-count', '1'); ui.enter('b1-count', '2'); ui.enter('float', '10');
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('restore-confirm').hidden, false);
+  const restoreStorage = blockStateReadBack(storage, true);
+  ui.get('restore-confirm-apply').fire('click');
+  restoreStorage();
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('total').textContent, '$7.00');
+  assert.equal(ui.get('float').value, '10');
+  storage.set('register-counter:state', snapshotWith({ b5: 1, b1: 2 }, '10'));
+  ui.get('verification-retry').fire('click');
+  const message = ui.get('storage-conflict-message').textContent;
+  assert.match(message, /Your restored count: \$40\.00 total, \$50\.00 float/);
+  assert.match(message, /Stored count: \$7\.00 total, \$10\.00 float/);
+  assert.equal(ui.get('keep-mine').textContent, 'Keep your restored count');
+  ui.get('keep-mine').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('storage-conflict').hidden, true);
+  assert.match(ui.get('below-float').textContent, /\$10\.00/);
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.floatText, '50');
+  assert.equal(saved.count.rows.b20.count, '2');
+});
+
+test('a revision conflict names both shifts and commits the chosen one completely', () => {
+  for (const choice of ['load-theirs', 'keep-mine']) {
+    const storage = new Map(); const a = app(storage); const b = app(storage);
+    a.enter('b20-count', '2'); a.enter('float', '10');
+    a.get('expected-plus-float').checked = true;
+    a.get('expected-plus-float').fire('change');
+    b.enter('b1-count', '1'); b.enter('float', '50');
+    const message = b.get('storage-conflict-message').textContent;
+    assert.match(message, /This tab's count: \$1\.00 total, \$50\.00 float/, choice);
+    assert.match(message, /Stored count: \$40\.00 total, \$10\.00 float/, choice);
+    assert.equal(b.get('keep-mine').textContent, "Keep this tab's count", choice);
+    assert.equal(b.get('load-theirs').textContent, 'Keep stored count', choice);
+    b.get(choice).fire('click');
+    const storedTotal = choice === 'load-theirs' ? '$40.00' : '$1.00';
+    const storedFloat = choice === 'load-theirs' ? '10' : '50';
+    const storedPlus = choice === 'load-theirs';
+    assert.equal(b.get('total').textContent, storedTotal, choice);
+    assert.equal(b.get('float').value, storedFloat, choice);
+    assert.equal(b.get('expected-plus-float').checked, storedPlus, choice);
+    assert.equal(b.get('storage-conflict').hidden, true, choice);
+    const saved = JSON.parse(storage.get('register-counter:state'));
+    assert.equal(saved.floatText, storedFloat, choice);
+    assert.equal(saved.expectedPlusFloat, storedPlus, choice);
+  }
+});
+test('the damaged surface explains the stored record and the current view without numbers', () => {
+  const resetStorage = new Map([['register-counter:state', '{"v":1,"revision":4,oops']]);
+  const reset = app(resetStorage);
+  const resetMessage = reset.get('storage-damaged-message').textContent;
+  assert.match(resetMessage, /could not be read/);
+  assert.match(resetMessage, /unreadable/);
+  assert.match(resetMessage, /no total or float/i);
+  assert.match(resetMessage, /reset to a clean count/);
+  assert.doesNotMatch(resetMessage, /\$/);
+  assert.match(reset.get('storage-damaged-copy').textContent, /durable copy/i);
+
+  const untouchedStorage = new Map(); const untouched = app(untouchedStorage);
+  untouchedStorage.set('register-counter:state', '{"v":1,"revision":4,oops');
+  untouched.enter('b1-count', '11');
+  const untouchedMessage = untouched.get('storage-damaged-message').textContent;
+  assert.match(untouchedMessage, /left untouched/);
+  assert.doesNotMatch(untouchedMessage, /reset to a clean count/);
+  assert.doesNotMatch(untouchedMessage, /\$/);
+});
+
+test('a reset conflict is described from the rolled-back snapshot the buttons act on', () => {
+  for (const choice of ['keep-mine', 'load-theirs']) {
+    const storage = new Map(); const ui = app(storage);
+    ui.enter('b20-count', '2'); ui.enter('float', '10');
+    const foreign = JSON.stringify({
+      v: 1, revision: 99, count: counted({ b20: 1 }), floatText: '200', expectedPlusFloat: true
+    });
+    const set = storage.set.bind(storage);
+    let injected = false;
+    storage.set = (key, value) => {
+      const result = set(key, value);
+      if (!injected && key === 'register-counter:history') {
+        injected = true;
+        set('register-counter:state', foreign);
+      }
+      return result;
+    };
+    ui.get('new-count').fire('click');
+    storage.set = set;
+    assert.equal(ui.get('storage-conflict').hidden, false, choice);
+    const message = ui.get('storage-conflict-message').textContent;
+    assert.match(message, /This tab's count: \$40\.00 total, \$10\.00 float/, choice);
+    assert.match(message, /Stored count: \$20\.00 total, \$200\.00 float/, choice);
+    assert.equal(ui.get('total').textContent, '$40.00', choice);
+    assert.equal(ui.get('float').value, '10', choice);
+    ui.get(choice).fire('click');
+    if (choice === 'keep-mine') {
+      assert.equal(ui.get('total').textContent, '$40.00', choice);
+      assert.equal(ui.get('float').value, '10', choice);
+      assert.equal(ui.get('expected-plus-float').checked, false, choice);
+      const saved = JSON.parse(storage.get('register-counter:state'));
+      assert.equal(saved.count.rows.b20.count, '2', choice);
+      assert.equal(saved.floatText, '10', choice);
+      assert.equal(saved.expectedPlusFloat, false, choice);
+    } else {
+      assert.equal(ui.get('total').textContent, '$20.00', choice);
+      assert.equal(ui.get('float').value, '200', choice);
+      assert.equal(ui.get('expected-plus-float').checked, true, choice);
+      const saved = JSON.parse(storage.get('register-counter:state'));
+      assert.equal(saved.count.rows.b20.count, '1', choice);
+      assert.equal(saved.floatText, '200', choice);
+    }
+  }
+});
+
+test('a conflict whose other count cannot be read still shows the conflict without figures', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '10');
+  const foreign = JSON.stringify({
+    v: 1, revision: 99, count: counted({ b20: 1 }), floatText: '200', expectedPlusFloat: true
+  });
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let injected = false;
+  let readsAfterInjection = 0;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && ++stateWrites === 2) {
+      injected = true;
+      set(key, foreign);
+    }
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && injected) {
+      readsAfterInjection += 1;
+      if (readsAfterInjection === 1) return foreign;
+      throw new Error('denied');
+    }
+    return get(key);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set; storage.get = get;
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  const message = ui.get('storage-conflict-message').textContent;
+  assert.match(message, /other count could not be read/i);
+  assert.match(message, /no total or float/i);
+  assert.doesNotMatch(message, /Stored count: \$/);
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '10');
+  assert.equal(ui.get('load-theirs').hidden, true);
+  assert.equal(ui.get('keep-mine').textContent, 'Keep your count on screen');
+  storage.set('register-counter:state', foreign);
+  ui.storageEvent({ key: 'register-counter:state' });
+  const filled = ui.get('storage-conflict-message').textContent;
+  assert.match(filled, /Stored count: \$20\.00 total, \$200\.00 float/);
+  assert.equal(ui.get('load-theirs').hidden, false);
+  ui.get('keep-mine').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.b20.count, '2');
+  assert.equal(saved.floatText, '10');
 });
