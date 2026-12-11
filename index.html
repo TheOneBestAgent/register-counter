@@ -436,17 +436,35 @@
     }
 
     // One shape for a pull, built by both the greedy and the bounded search.
-    // Coins split into whole rolls plus loose pieces; bills have no roll, so
-    // their rolls stay zero and every piece is loose. Keeping this in one
-    // helper stops the two planners from describing the same pull differently.
-    function makePull(denom, pieces) {
+    // A pull is a count of pieces; how it comes out of the drawer must be read
+    // from the counted row, never inferred by dividing the pull by the roll.
+    // Whole rolls and loose pieces are limited to what the row actually
+    // counted; only a remainder beyond both opens the smallest number of rolls.
+    function makePull(denom, pieces, row) {
       const { id, cents, roll } = denom;
+      if (!roll) {
+        return {
+          id, pieces, cents: pieces * cents, rolls: 0n, loose: pieces,
+          opens: 0n, rollsToOpen: 0n, opensRoll: false, openPieces: 0n
+        };
+      }
+      const countedRolls = row.rolledPieces / roll;
+      const wholeRolls = pieces / roll;
+      const rolls = wholeRolls < countedRolls ? wholeRolls : countedRolls;
+      const afterRolls = pieces - rolls * roll;
+      const loose = afterRolls < row.loose ? afterRolls : row.loose;
+      const openPieces = pieces - rolls * roll - loose;
+      const opens = openPieces === 0n ? 0n : (openPieces + roll - 1n) / roll;
       return {
         id,
         pieces,
         cents: pieces * cents,
-        rolls: roll ? pieces / roll : 0n,
-        loose: roll ? pieces % roll : pieces
+        rolls,
+        loose,
+        opens,
+        rollsToOpen: opens,
+        opensRoll: opens > 0n,
+        openPieces
       };
     }
 
@@ -534,7 +552,7 @@
         const capacity = (rows[id].pieces - residues[i]) / k;
         const used = capacity < blocksLeft ? capacity : blocksLeft;
         const pieces = residues[i] + used * k;
-        if (pieces) pulls.push(makePull(denom, pieces));
+        if (pieces) pulls.push(makePull(denom, pieces, rows[id]));
         blocksLeft -= used;
       }
       return { pulls, pulledCents: bestCents };
@@ -553,7 +571,7 @@
         const pieces = needed < available ? needed : available;
         if (pieces === 0n) continue;
         const pulled = pieces * cents;
-        pulls.push(makePull(denom, pieces));
+        pulls.push(makePull(denom, pieces, rows[denom.id]));
         remainderCents -= pulled;
       }
       if (remainderCents) {
@@ -1311,11 +1329,13 @@
     function pullDetail(pull) {
       const denom = DENOMS.find(({ id }) => id === pull.id);
       if (!denom.roll) return '';
+      const rollLabel = count => `${integer.format(count)} ${count === 1n ? 'roll' : 'rolls'}`;
       const parts = [];
-      if (pull.rolls) parts.push(`${integer.format(pull.rolls)} ${pull.rolls === 1n ? 'roll' : 'rolls'}`);
+      if (pull.rolls) parts.push(rollLabel(pull.rolls));
       if (pull.loose) parts.push(`${integer.format(pull.loose)} loose`);
-      if (!parts.length) return '';
-      return `${parts.join(' + ')}${pull.loose ? ', opens a roll' : ''}`;
+      let detail = parts.join(' + ');
+      if (pull.opens) detail += `${detail ? '; ' : ''}open ${rollLabel(pull.opens)}`;
+      return detail;
     }
 
     function depositLabel(deposit) {

@@ -159,27 +159,68 @@ test('leave in drawer follows the achievable pull, not the target deposit', () =
   assert.equal(ui.get('leave').textContent, '$0.25');
   assert.equal(ui.get('deposit').textContent, '$0.50 of $0.55 target');
 });
-test('pull rows show whole rolls, loose pieces and when a roll must be opened', async () => {
-  const ui = app();
+test('pull splits read the drawer and open only the rolls that are actually needed', () => {
+  const build = (rolls, loose) => {
+    const count = M.emptyCount();
+    count.rows.c25.rolls = rolls;
+    count.rows.c25.count = loose;
+    return count;
+  };
+  const loose44 = M.compute(build('', '44'), '0');
+  const pull44 = loose44.deposit.pulls.find(pull => pull.id === 'c25');
+  assert.deepEqual([pull44.pieces, pull44.rolls, pull44.loose, pull44.opens], [44n, 0n, 44n, 0n]);
+  checkPull(loose44.deposit, loose44.rows);
+
+  const loose5 = M.compute(build('', '5'), '0');
+  const pull5 = loose5.deposit.pulls.find(pull => pull.id === 'c25');
+  assert.deepEqual([pull5.pieces, pull5.rolls, pull5.loose, pull5.opens], [5n, 0n, 5n, 0n]);
+  checkPull(loose5.deposit, loose5.rows);
+
+  // Two counted rolls plus three counted loose are exactly 83 pieces, so
+  // pulling all 83 needs no open. (The three loose are inventory, not a roll
+  // that has to be broken.)
+  const full = M.compute(build('2', '3'), '0');
+  const pull83 = full.deposit.pulls.find(pull => pull.id === 'c25');
+  assert.deepEqual([pull83.pieces, pull83.rolls, pull83.loose, pull83.opens], [83n, 2n, 3n, 0n]);
+  checkPull(full.deposit, full.rows);
+
+  // Two counted rolls with no loose: pulling 79 pieces must open one roll.
+  const opening = M.compute(build('2', ''), '.25');
+  const pull79 = opening.deposit.pulls.find(pull => pull.id === 'c25');
+  assert.deepEqual([pull79.pieces, pull79.rolls, pull79.loose, pull79.opens], [79n, 1n, 0n, 1n]);
+  checkPull(opening.deposit, opening.rows);
+});
+test('pull rows read rolls and loose from the counted row instead of dividing the pull', async () => {
+  const findPull = (instance, label) => {
+    const row = instance.get('pulls').tBodies[0].children.find(candidate => candidate.children[0].textContent === label);
+    return row?.children[2].textContent ?? '';
+  };
   // 2 rolls (80) + 5 loose = 85 pieces = $21.25; a $10.00 float pulls $11.25
-  // as 45 pieces: one whole roll and five loose pieces.
+  // as 45 pieces: one counted roll and five counted loose pieces.
+  const ui = app();
   ui.enter('c25-rolls', '2'); ui.enter('c25-count', '5'); ui.enter('float', '10');
-  const pulls = ui.get('pulls').tBodies[0].children;
-  const row = pulls.find(candidate => candidate.children[0].textContent === '25¢');
-  assert.ok(row);
-  const pull = row.children[2].textContent;
+  const pull = findPull(ui, '25¢');
   assert.match(pull, /^45/);
   assert.match(pull, /1 roll/);
   assert.match(pull, /5 loose/);
-  assert.match(pull, /open(?:s|ing)? a roll/i);
+  assert.doesNotMatch(pull, /open/i);
   ui.get('copy').fire('click');
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(ui.copied.at(-1), /Pull: 25¢ ×45 \(1 roll \+ 5 loose, opens a roll\)/);
+  assert.match(ui.copied.at(-1), /Pull: 25¢ ×45 \(1 roll \+ 5 loose\)/);
+  // 44 loose quarters with zero rolls stay loose.
+  const loose = app(); loose.enter('c25-count', '44'); loose.enter('float', '0');
+  assert.match(findPull(loose, '25¢'), /^44 · 44 loose$/);
+  assert.doesNotMatch(findPull(loose, '25¢'), /open/i);
+  // 5 loose quarters likewise.
+  const few = app(); few.enter('c25-count', '5'); few.enter('float', '0');
+  assert.match(findPull(few, '25¢'), /^5 · 5 loose$/);
+  assert.doesNotMatch(findPull(few, '25¢'), /open/i);
+  // Two counted rolls and no loose: pulling 79 pieces needs the smallest open.
+  const opening = app(); opening.enter('c25-rolls', '2'); opening.enter('float', '.25');
+  assert.match(findPull(opening, '25¢'), /^79 · 1 roll; open 1 roll$/);
   // A bill has no roll: its pull is loose-only and never claims a split.
-  const bills = app(); bills.enter('b20-count', '3'); bills.enter('float', '20');
-  const billRow = bills.get('pulls').tBodies[0].children.find(candidate => candidate.children[0].textContent === '$20');
-  assert.ok(billRow);
-  assert.doesNotMatch(billRow.children[2].textContent, /roll|loose/i);
+  const bills = app(); bills.enter('b20-count', '3'); bills.enter('float', '0');
+  assert.match(findPull(bills, '$20'), /^3$/);
 });
 for (const denom of M.DENOMS.filter(d => d.roll)) {
   test(`${denom.label} rolls, counts and fixed amounts sync`, () => {
@@ -264,7 +305,7 @@ test('summary text is built from data with an exact stable string', async () => 
     '25¢: 3 → $0.75',
     'Total: $0.75',
     'Float: $0.20 · Leave: $0.25 · Deposit: $0.50 of $0.55 target',
-    'Pull: 25¢ ×2 (2 loose, opens a roll)',
+    'Pull: 25¢ ×2 (2 loose)',
     'Pulls total $0.50; $0.05 short of the exact deposit, so adjust by hand.',
     'Expected: $0.75 · Balanced vs $0.75 expected'
   ].join('\n'));
@@ -768,19 +809,33 @@ function checkPull(p, rows) {
   let sum = 0n;
   for (const pull of p.pulls) {
     const denom = M.DENOMS.find(d => d.id === pull.id);
-    assert.ok(pull.pieces > 0n && pull.pieces <= rows[pull.id].pieces);
+    const row = rows[pull.id];
+    assert.ok(pull.pieces > 0n && pull.pieces <= row.pieces);
     assert.equal(pull.cents, pull.pieces * denom.cents); sum += pull.cents;
-    // A pull is whole rolls plus loose pieces. The loose figure is drawn from
-    // what this row counted, so it can never invent inventory.
-    const roll = denom.roll ?? 1n;
-    assert.equal(pull.pieces, pull.rolls * roll + pull.loose);
-    assert.ok(pull.loose <= rows[pull.id].pieces);
-    if (denom.roll) {
-      assert.ok(pull.loose < denom.roll);
-    } else {
+    // A pull can only take rolls and loose pieces that were actually counted.
+    if (!denom.roll) {
       assert.equal(pull.rolls, 0n);
       assert.equal(pull.loose, pull.pieces);
+      assert.equal(pull.opens, 0n);
+      continue;
     }
+    const roll = denom.roll;
+    const countedRolls = row.rolledPieces / roll;
+    const openPieces = pull.pieces - pull.rolls * roll - pull.loose;
+    assert.ok(pull.rolls <= countedRolls);
+    assert.ok(pull.loose <= row.loose);
+    assert.ok(pull.rolls + pull.opens <= countedRolls);
+    assert.ok(openPieces >= 0n);
+    if (pull.opens === 0n) {
+      assert.equal(openPieces, 0n);
+    } else {
+      assert.ok(openPieces > 0n && openPieces <= pull.opens * roll);
+      assert.equal(pull.opens, (openPieces + roll - 1n) / roll);
+    }
+    // The pull plus what stays in the drawer is still the counted total.
+    const remainingRolls = countedRolls - pull.rolls - pull.opens;
+    const remainingLoose = row.loose - pull.loose + pull.opens * roll - openPieces;
+    assert.equal(remainingRolls * roll + remainingLoose, row.pieces - pull.pieces);
   }
   assert.equal(sum, p.pulledCents); assert.equal(sum + p.remainderCents, p.depositCents);
 }
