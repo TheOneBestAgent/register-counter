@@ -201,20 +201,82 @@ test('summary text is built from data with an exact stable string', async () => 
     'Expected: $0.75 · Balanced vs $0.75 expected'
   ].join('\n'));
 });
+const damageKey = 'register-counter:state:damaged';
+function damagedCopies(storage) {
+  const raw = storage.get(damageKey);
+  return raw === undefined ? [] : JSON.parse(raw);
+}
 test('a damaged saved record is copied aside, reported, and the page stays usable', async () => {
   for (const damaged of ['{"v":1,"revision":4,oops', '{"v":2}']) {
     const storage = new Map([['register-counter:state', damaged]]);
     const ui = app(storage);
     assert.equal(ui.get('storage-damaged').hidden, false);
     assert.equal(ui.get('total').textContent, '$0.00');
-    assert.equal(storage.get('register-counter:state:damaged'), damaged);
+    assert.ok(damagedCopies(storage).some(entry => entry.raw === damaged));
     ui.enter('b1-count', '2');
     assert.equal(ui.get('total').textContent, '$2.00');
-    assert.equal(storage.get('register-counter:state:damaged'), damaged);
+    assert.ok(damagedCopies(storage).some(entry => entry.raw === damaged));
     assert.equal(app(storage).get('total').textContent, '$2.00');
     ui.get('copy-damaged').fire('click');
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(ui.copied.at(-1), damaged);
+  }
+});
+test('damaged recovery refuses to replace the main key without a durable backup', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const storage = new Map([['register-counter:state', damaged]]);
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === damageKey) throw new Error('quota');
+    return set(key, value);
+  };
+  const ui = app(storage);
+  assert.match(ui.get('storage-damaged-message').textContent, /reset to a clean count/);
+  assert.match(ui.get('storage-damaged-copy').textContent, /No durable copy.*keep this tab open/i);
+  ui.enter('b1-count', '2');
+  assert.equal(ui.get('total').textContent, '$2.00');
+  assert.equal(storage.get('register-counter:state'), damaged);
+  assert.equal(storage.get(damageKey), undefined);
+  storage.set = set;
+  ui.enter('b5-count', '1');
+  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b5.count, '1');
+  assert.match(ui.get('storage-damaged-copy').textContent, /durable copy/i);
+  assert.ok(damagedCopies(storage).some(entry => entry.raw === damaged));
+});
+test('distinct damaged records are preserved and identical repeats are not duplicated', () => {
+  const first = '{"v":1,"revision":4,oops';
+  const second = '{"v":1,"revision":9,also-bad';
+  const storage = new Map([['register-counter:state', first]]);
+  app(storage);
+  storage.set('register-counter:state', second);
+  app(storage);
+  app(storage);
+  const copies = damagedCopies(storage);
+  assert.deepEqual(copies.map(entry => entry.raw), [first, second]);
+  assert.ok(copies.every(entry => typeof entry.at === 'string'));
+});
+test('a well-formed envelope with an invalid nested count is treated as damaged', () => {
+  const counts = ['garbage', { v: 1, rows: { b1: { count: '1', rolls: '', amount: '', anchor: 'count' } } }];
+  for (const count of counts) {
+    const raw = JSON.stringify({ v: 1, revision: 1, count, floatText: '300.00', expectedPlusFloat: false });
+    const storage = new Map([['register-counter:state', raw]]);
+    const ui = app(storage);
+    assert.equal(ui.get('storage-damaged').hidden, false);
+    assert.equal(ui.get('total').textContent, '$0.00');
+    assert.ok(damagedCopies(storage).some(entry => entry.raw === raw));
+  }
+});
+test('isWellFormedCount accepts only fully formed counts', () => {
+  assert.equal(M.isWellFormedCount(M.emptyCount()), true);
+  const badField = M.emptyCount(); badField.rows.b1.count = 2;
+  const badAnchor = M.emptyCount(); badAnchor.rows.b1.anchor = 'rolls';
+  const badRow = M.emptyCount(); badRow.rows.b1 = 'garbage';
+  const extraRow = M.emptyCount(); extraRow.rows.zz = { count: '', rolls: '', amount: '', anchor: 'count' };
+  const missingRow = M.emptyCount(); delete missingRow.rows.b100;
+  const badExpected = M.emptyCount(); badExpected.expected = 3;
+  const badConfirmed = M.emptyCount(); badConfirmed.confirmed.b1 = 'nope';
+  for (const value of [badField, badAnchor, badRow, extraRow, missingRow, badExpected, badConfirmed, { v: 1, rows: 'garbage' }]) {
+    assert.equal(M.isWellFormedCount(value), false);
   }
 });
 function failNextSet(storage, key) {
