@@ -69,7 +69,12 @@
   .stepper span { flex: 1 0 100%; font-size: 14px; font-weight: 600; }
   .stepper-row { display: flex; flex: 1 0 100%; gap: 4px; }
   .stepper button { flex: 1; min-width: 0; height: 44px; padding-inline: 2px; font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .stepper button:disabled { background: #eef1ed; color: #52655a; border-color: var(--field-border); opacity: 1; cursor: default; filter: none; }
   .stepper #stepper-next { background: #153b2d; color: white; border-color: #153b2d; }
+  body.compact-undo .toast { display: none; }
+  body.compact-undo-stepper .stepper-row { gap: 2px; }
+  #summary-undo-slot { display: none; }
+  body.compact-undo:not(.stepping) #summary-undo-slot { display: block; }
   body.stepper-no-label #stepper-label { display: none; }
   body.stepping main { padding-bottom: calc(var(--stepper-height, 90px) + 96px); }
   .toast { position: fixed; bottom: calc(var(--keyboard-inset, 0px) + 12px); left: 12px; right: 12px; z-index: 30; display: flex; gap: 12px; align-items: center; justify-content: space-between; max-width: 36rem; margin-inline: auto; padding: 8px 12px; background: white; border: 1px solid var(--field-border); border-radius: 10px; box-shadow: 0 4px 12px rgb(0 0 0 / .2); }
@@ -175,7 +180,7 @@
       <div class="compact-status"><p id="compact-verdict" hidden></p>
         <button type="button" class="compact-marker" id="compact-invalid" hidden></button>
         <button type="button" class="compact-marker" id="compact-flagged" hidden></button>
-      </div></div>
+      </div><div id="summary-undo-slot"></div></div>
       <p id="pieces">0 coins · 0 bills</p>
       <div class="summary-issues"><button type="button" class="jump" id="excluded" hidden></button>
       <button type="button" class="jump" id="banner-flagged" hidden></button></div>
@@ -222,11 +227,11 @@
     </section>
     <div class="stepper" id="stepper" role="toolbar" aria-label="Adjust count" hidden>
       <span id="stepper-label"></span>
-      <div class="stepper-row">
-      <button type="button" data-step="-1">−1</button>
-      <button type="button" data-step="1">+1</button>
-      <button type="button" data-step="5">+5</button>
-      <button type="button" data-step="10">+10</button>
+      <div class="stepper-row" id="stepper-row">
+      <button type="button" id="step-minus-one" data-step="-1">−1</button>
+      <button type="button" id="step-plus-one" data-step="1">+1</button>
+      <button type="button" id="step-plus-five" data-step="5">+5</button>
+      <button type="button" id="step-plus-ten" data-step="10">+10</button>
       <button type="button" id="stepper-clear" aria-label="Clear row">Clear</button>
       <button type="button" id="stepper-next" aria-label="Next field">Next</button>
       </div>
@@ -1105,6 +1110,7 @@
 
     // Touch toolbar: −1/+1/+5/+10 and Next, for the focused count or rolls field.
     const stepper = byId('stepper');
+    const numericButtons = ['step-minus-one', 'step-plus-one', 'step-plus-five', 'step-plus-ten'].map(byId);
     const coarse = matchMedia('(pointer: coarse)');
     let stepTarget = null;
     let stepperTimer;
@@ -1116,6 +1122,7 @@
       const { label, roll } = rows[index].denom;
       byId('stepper-label').textContent = `${label} ${name === 'amount' ? 'amount' : name === 'rolls' ? 'rolls' : roll ? 'loose' : 'count'}`;
       stepper.setAttribute('aria-label', `Adjust ${byId('stepper-label').textContent}`);
+      numericButtons.forEach(button => { button.disabled = name === 'amount'; });
       stepper.hidden = false;
       document.body.classList.add('stepping');
       document.body.classList.toggle('amount-edit', name === 'amount');
@@ -1129,12 +1136,13 @@
       document.body.classList.remove('amount-edit');
       document.body.classList.remove('stepper-no-label');
       document.body.classList.remove('summary-suppressed');
+      updateViewport();
     }
 
     function hideStepperSoon() {
       clearTimeout(stepperTimer);
       stepperTimer = setTimeout(() => {
-        if (!stepper.contains(document.activeElement) && !toast.contains(document.activeElement) && !isCompactMarker(document.activeElement)) hideStepper();
+        if (!stepper.contains(document.activeElement) && !toast.contains(document.activeElement) && document.activeElement !== undoButton && !isCompactMarker(document.activeElement)) hideStepper();
       }, 150);
     }
 
@@ -1142,7 +1150,7 @@
     stepper.addEventListener('pointerdown', event => { if (event.target.closest('button')) event.preventDefault(); });
     stepper.addEventListener('click', event => {
       const button = event.target.closest('button');
-      if (!button || !stepTarget) return;
+      if (!button || button.disabled || button === undoButton || !stepTarget) return;
       const { index, name } = stepTarget;
       if (button.id === 'stepper-clear') { clearRow(index, name); return; }
       if (button.id === 'stepper-next') {
@@ -1174,10 +1182,24 @@
     const toast = byId('toast');
     const undoButton = byId('undo');
 
+    function placeUndo(height) {
+      const focused = document.activeElement === undoButton;
+      const compact = !!undoSnapshot && !toast.hidden && coarse.matches && innerWidth <= 760 && height < 260;
+      document.body.classList.toggle('compact-undo', compact);
+      document.body.classList.toggle('compact-undo-stepper', compact && !stepper.hidden);
+      const parent = compact ? byId(stepper.hidden ? 'summary-undo-slot' : 'stepper-row') : toast;
+      if (undoButton.parentElement !== parent) {
+        parent.append(undoButton);
+        if (focused) undoButton.focus({ preventScroll: true });
+      }
+    }
+
     function dismissUndo() {
+      const returnField = stepTarget ? rows[stepTarget.index].fields[stepTarget.name] :
+        undoSnapshot?.id ? rows.find(row => row.denom.id === undoSnapshot.id).fields[undoSnapshot.name] : firstCount;
       clearTimeout(undoTimer);
       undoSnapshot = null;
-      if (document.activeElement === undoButton) firstCount.focus();
+      if (document.activeElement === undoButton) returnField.focus({ preventScroll: true });
       toast.hidden = true;
       updateViewport();
     }
@@ -1197,8 +1219,10 @@
       undoSnapshot = snapshot;
       byId('toast-text').textContent = message;
       undoButton.hidden = false;
+      undoButton.setAttribute('aria-label', snapshot.id ? `Undo ${rows.find(row => row.denom.id === snapshot.id).denom.label} row clear` : 'Undo New count');
       toast.hidden = false;
       undoTimer = setTimeout(dismissUndo, 10000);
+      updateViewport();
     }
 
     function clearRow(index, name) {
@@ -1243,6 +1267,7 @@
     });
     // Tapping Undo should preserve the software keyboard like the stepper.
     toast.addEventListener('pointerdown', event => { if (event.target.closest('button')) event.preventDefault(); });
+    undoButton.addEventListener('pointerdown', event => event.preventDefault());
 
     function ensureVisible(input) {
       if (!input?.getBoundingClientRect) return;
@@ -1253,15 +1278,17 @@
         const summary = document.querySelector('.summary').getBoundingClientRect();
         const summaryBottom = document.body.classList.contains('summary-suppressed') ? 0 : summary.bottom;
         const top = Math.max(viewport?.offsetTop ?? 0, summaryBottom > 0 && summary.top <= (viewport?.offsetTop ?? 0) + 1 ? summaryBottom : 0) + 8;
-        const bottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight) - (stepper.hidden ? 8 : stepper.getBoundingClientRect().height + 8) - (toast.hidden ? 0 : toast.getBoundingClientRect().height + 8);
+        const toastHeight = toast.hidden ? 0 : toast.getBoundingClientRect().height;
+        const bottom = (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight) - (stepper.hidden ? 8 : stepper.getBoundingClientRect().height + 8) - (toastHeight ? toastHeight + 8 : 0);
         if (rect.top < top) scrollBy(0, rect.top - top);
         else if (rect.bottom > bottom) scrollBy(0, rect.bottom - bottom);
       });
     }
     function updateViewport(scrollField = true) {
-      if (!document.documentElement) return;
       const viewport = globalThis.visualViewport;
       const height = viewport?.height ?? innerHeight;
+      placeUndo(height);
+      if (!document.documentElement) return;
       const top = viewport?.offsetTop ?? 0;
       const inset = coarse.matches && viewport ? Math.max(0, innerHeight - viewport.height - viewport.offsetTop) : 0;
       document.documentElement.style.setProperty('--keyboard-inset', `${inset}px`);
@@ -1282,13 +1309,13 @@
     globalThis.visualViewport?.addEventListener('scroll', updateViewport);
     addEventListener('resize', updateViewport);
     document.addEventListener('focusin', event => {
-      if (rows.some(row => Object.values(row.fields).includes(event.target)) || stepper.contains(event.target) || toast.contains(event.target) || isCompactMarker(event.target)) return;
+      if (rows.some(row => Object.values(row.fields).includes(event.target)) || stepper.contains(event.target) || toast.contains(event.target) || event.target === undoButton || isCompactMarker(event.target)) return;
       rows.forEach(row => row.line.classList.remove('active'));
       hideStepper();
     });
     // A keyboard dismissal can blur to body with no new target. Preserve the marker.
     document.addEventListener('focusout', event => {
-      if (event.relatedTarget && !rows.some(row => Object.values(row.fields).includes(event.relatedTarget)) && !stepper.contains(event.relatedTarget) && !toast.contains(event.relatedTarget) && !isCompactMarker(event.relatedTarget)) {
+      if (event.relatedTarget && !rows.some(row => Object.values(row.fields).includes(event.relatedTarget)) && !stepper.contains(event.relatedTarget) && !toast.contains(event.relatedTarget) && event.relatedTarget !== undoButton && !isCompactMarker(event.relatedTarget)) {
         rows.forEach(row => row.line.classList.remove('active'));
       }
     });

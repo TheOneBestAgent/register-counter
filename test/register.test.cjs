@@ -28,7 +28,7 @@ function app(storage = new Map(), options = {}) {
   const documentEvent = (type, event) => { for (const handler of documentListeners[type] ?? []) handler(event); };
   class Element {
     constructor(tag = 'div') {
-      this.tagName = tag; this.children = []; this.value = ''; this.hidden = false;
+      this.tagName = tag; this.children = []; this.value = ''; this.hidden = false; this.disabled = false;
       this.dataset = {}; this.attributes = {}; this.listeners = {}; this.textContent = '';
       const classes = new Set();
       this.classList = { add: x => classes.add(x), remove: x => classes.delete(x), contains: x => classes.has(x),
@@ -41,11 +41,12 @@ function app(storage = new Map(), options = {}) {
     scrollIntoView() {}
     getAttribute(key) { return this.attributes[key]; }
     get rows() { return this.children; }
-    append(child) { child.parent = this; this.children.push(child); }
+    get parentElement() { return this.parent; }
+    append(child) { if (child.parent) child.parent.children = child.parent.children.filter(item => item !== child); child.parent = this; this.children.push(child); }
     replaceChildren() { this.children = []; }
     insertRow() { const row = new Element('tr'); this.append(row); return row; }
     insertCell() { const cell = new Element('td'); this.append(cell); return cell; }
-    setAttribute(key, value) { this.attributes[key] = value; }
+    setAttribute(key, value) { this.attributes[key] = value; if (key.startsWith('data-')) this.dataset[key.slice(5)] = value; }
     removeAttribute(key) { delete this.attributes[key]; }
     addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler); }
     fire(type, extra = {}) {
@@ -53,6 +54,7 @@ function app(storage = new Map(), options = {}) {
       for (const handler of this.listeners[type] ?? []) handler(event);
     }
     focus() {
+      if (this.disabled) return;
       const previous = document.activeElement;
       if (previous === this) return;
       document.activeElement = this;
@@ -76,13 +78,21 @@ function app(storage = new Map(), options = {}) {
     if (tag === 'button') element.textContent = html.slice(end + 1, html.indexOf('<', end + 1));
   }
   elements.get('pulls').tBodies = [new Element('tbody')];
+  elements.get('toast').append(elements.get('undo'));
+  if (elements.has('stepper-row')) {
+    elements.get('stepper').append(elements.get('stepper-row'));
+    for (const id of ['step-minus-one', 'step-plus-one', 'step-plus-five', 'step-plus-ten', 'stepper-clear', 'stepper-next']) elements.get('stepper-row').append(elements.get(id));
+  }
   document.body = new Element('body');
   document.getElementById = id => elements.get(id);
   document.createElement = tag => new Element(tag);
   const windowListeners = {};
   const session = options.session ?? new Map();
   const timers = new Map(); let timerId = 0;
+  const viewportListeners = {};
+  const viewport = { height: options.height ?? 844, addEventListener(type, handler) { viewportListeners[type] = handler; } };
   const context = vm.createContext({ navigator: { locks: options.locks },
+    visualViewport: viewport, innerHeight: options.height ?? 844, innerWidth: options.width ?? 390,
     sessionStorage: { getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value), removeItem: key => session.delete(key) },
     addEventListener: (type, handler) => { windowListeners[type] = handler; }, document, HTMLInputElement: Element, supportsBigInt: true,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
@@ -90,6 +100,7 @@ function app(storage = new Map(), options = {}) {
   vm.runInContext(script('model'), context);
   vm.runInContext(script('ui'), context);
   return { storage, session, budget: context.viewportBudget, active: () => document.activeElement, stepping: () => document.body.classList.contains('stepping'),
+    resize(height) { viewport.height = height; viewportListeners.resize?.(); },
     advance(ms) { for (const [id, timer] of [...timers]) { if (!timers.has(id)) continue; if (timer.delay <= ms) { timers.delete(id); timer.fn(); } else timer.delay -= ms; } }, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
@@ -777,4 +788,59 @@ test('round 2: toolbar labels and readable issue markers keep their full accessi
   assert.match(ui.get('stepper').attributes['aria-label'], /25¢ rolls/);
   assert.match(ui.get('compact-invalid').attributes['aria-label'], /1 invalid row/);
   assert.match(ui.get('compact-flagged').attributes['aria-label'], /1 row needs confirming/);
+});
+
+test('round 3: Amount natively disables all numeric controls and counts re-enable them', () => {
+  const ui = app(); ui.enter('c5-amount', '.10');
+  const buttons = ['step-minus-one', 'step-plus-one', 'step-plus-five', 'step-plus-ten'].map(id => ui.get(id));
+  for (const button of buttons) {
+    assert.equal(button.disabled, true);
+    button.focus(); assert.equal(ui.active().id, 'c5-amount');
+    ui.get('stepper').fire('click', { target: button });
+  }
+  assert.equal(ui.get('total').textContent, '$0.10');
+  assert.equal(ui.get('stepper-clear').disabled, false); assert.equal(ui.get('stepper-next').disabled, false);
+  for (const id of ['c5-count', 'c5-rolls', 'b5-count']) {
+    ui.get(id).focus(); assert.ok(buttons.every(button => !button.disabled));
+  }
+  ui.step('c5-count'); assert.equal(ui.get('total').textContent, '$0.15');
+});
+
+test('round 3: one live Undo moves between toolbar, summary and toast without resetting expiry', () => {
+  const ui = app(new Map(), { width: 320, height: 211 });
+  ui.enter('b20-count', '2'); ui.get('b20-count').fire('keydown', { key: 'Escape' });
+  const undo = ui.get('undo');
+  assert.equal(undo.parentElement.id, 'stepper-row');
+  assert.match(undo.attributes['aria-label'], /Undo.*\$20.*row/);
+  ui.get('float').focus(); assert.equal(undo.parentElement.id, 'summary-undo-slot');
+  undo.focus(); ui.resize(260);
+  assert.equal(undo.parentElement.id, 'toast'); assert.equal(ui.active(), undo);
+  ui.advance(9000); ui.get('b20-count').focus(); ui.resize(259);
+  assert.equal(undo.parentElement.id, 'stepper-row');
+  undo.focus(); ui.advance(1000);
+  assert.equal(ui.get('toast').hidden, true); assert.equal(undo.parentElement.id, 'toast');
+  assert.equal(ui.active().id, 'b20-count');
+});
+
+test('round 3: compact Undo restores a row and remote invalidation keeps the actionless sync notice', () => {
+  const a = app(new Map(), { width: 320, height: 211 });
+  a.enter('b20-count', '2'); a.get('b20-count').fire('keydown', { key: 'Escape' });
+  a.get('undo').fire('click'); assert.equal(a.get('b20-count').value, '2');
+  a.get('b20-count').fire('keydown', { key: 'Escape' });
+  const b = app(a.storage); b.enter('b20-count', '1'); a.storageEvent();
+  assert.equal(a.get('undo').parentElement.id, 'toast');
+  assert.equal(a.get('undo').hidden, true); assert.equal(a.get('toast').hidden, false);
+  assert.match(a.get('toast-text').textContent, /Undo.*another tab/);
+  a.advance(4000); assert.equal(a.get('toast').hidden, true);
+});
+
+test('round 3: compact Undo survives unrelated sync after the toolbar closes', () => {
+  const a = app(new Map(), { width: 320, height: 211 });
+  a.enter('b20-count', '2'); a.get('b20-count').fire('keydown', { key: 'Escape' });
+  const b = app(a.storage); b.enter('b5-count', '1'); a.storageEvent();
+  a.advance(150);
+  assert.equal(a.get('undo').parentElement.id, 'summary-undo-slot');
+  assert.equal(a.get('undo').hidden, false);
+  a.get('undo').fire('click');
+  assert.equal(a.get('b20-count').value, '2'); assert.equal(a.get('b5-count').value, '1');
 });
