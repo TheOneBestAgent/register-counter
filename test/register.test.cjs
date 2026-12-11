@@ -1167,3 +1167,19 @@ test('the plus control also appends to rolls and never fires on the Amount field
   assert.equal(ui.document.activeElement, ui.get('b1-amount'));
   assert.equal(ui.get('total').textContent, '$1.00');
 });
+
+test('stepper buttons name the current denomination and field', () => {
+  const ui = app();
+  ui.enter('b5-count', '1');
+  assert.equal(ui.get('stepper-minus').attributes['aria-label'], 'subtract 1 from the $5 loose count');
+  assert.equal(ui.get('stepper-plus-1').attributes['aria-label'], 'add 1 to the $5 loose count');
+  assert.equal(ui.get('stepper-plus-5').attributes['aria-label'], 'add 5 to the $5 loose count');
+  assert.equal(ui.get('stepper-plus-10').attributes['aria-label'], 'add 10 to the $5 loose count');
+  assert.equal(ui.get('stepper-add').attributes['aria-label'], 'add plus to the $5 loose count');
+  ui.enter('c25-rolls', '1');
+  assert.equal(ui.get('stepper-plus-5').attributes['aria-label'], 'add 5 to the 25¢ rolls');
+  ui.enter('c25-count', '1');
+  assert.equal(ui.get('stepper-plus-5').attributes['aria-label'], 'add 5 to the 25¢ loose count');
+  ui.enter('b20-count', '1');
+  assert.equal(ui.get('stepper-plus-5').attributes['aria-label'], 'add 5 to the $20 loose count');
+});

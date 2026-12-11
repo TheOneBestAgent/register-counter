@@ -165,10 +165,10 @@
     </section>
     <div class="stepper" id="stepper" role="toolbar" aria-label="Adjust count" hidden>
       <span id="stepper-label"></span>
-      <button type="button" data-step="-1">−1</button>
-      <button type="button" data-step="1">+1</button>
-      <button type="button" data-step="5">+5</button>
-      <button type="button" data-step="10">+10</button>
+      <button type="button" id="stepper-minus" data-step="-1">−1</button>
+      <button type="button" id="stepper-plus-1" data-step="1">+1</button>
+      <button type="button" id="stepper-plus-5" data-step="5">+5</button>
+      <button type="button" id="stepper-plus-10" data-step="10">+10</button>
       <button type="button" id="stepper-add" aria-label="Add a plus for a sum">+</button>
       <button type="button" id="stepper-next">Next →</button>
     </div>
@@ -1276,6 +1276,14 @@
       stepTarget = { index, name };
       const { label, roll } = rows[index].denom;
       byId('stepper-label').textContent = `${label} ${name === 'rolls' ? 'rolls' : roll ? 'loose' : 'count'}`;
+      // Keep the visible text short, but give every button an accessible name
+      // that says which denomination and field it will change.
+      const field = name === 'rolls' ? 'rolls' : 'loose count';
+      byId('stepper-minus').setAttribute('aria-label', `subtract 1 from the ${label} ${field}`);
+      for (const [id, step] of [['stepper-plus-1', '1'], ['stepper-plus-5', '5'], ['stepper-plus-10', '10']]) {
+        byId(id).setAttribute('aria-label', `add ${step} to the ${label} ${field}`);
+      }
+      byId('stepper-add').setAttribute('aria-label', `add plus to the ${label} ${field}`);
       stepper.hidden = false;
       document.body.classList.add('stepping');
     }
