@@ -108,7 +108,7 @@ function app(storage = new Map(), options = {}) {
     matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(script('model'), context);
   if (options.defaultFloat !== undefined) context.RegisterModel.DEFAULT_FLOAT = options.defaultFloat;
-  for (const id of ['ui-render', 'ui-storage', 'ui']) vm.runInContext(script(id), context);
+  for (const id of ['ui-render', 'ui-storage', 'ui-wire']) vm.runInContext(script(id), context);
   return { storage, context, document, copied, downloads, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
@@ -1297,7 +1297,7 @@ test('New count on an empty count archives nothing and keeps Undo as it was', ()
 
 test('one exported default float feeds every read path', () => {
   assert.equal(M.DEFAULT_FLOAT, '300.00');
-  for (const id of ['ui-render', 'ui-storage', 'ui']) assert.doesNotMatch(script(id), /300\.00/);
+  for (const id of ['ui-render', 'ui-storage', 'ui-wire']) assert.doesNotMatch(script(id), /300\.00/);
   assert.equal(app().get('float').value, M.DEFAULT_FLOAT);
   const damaged = app(new Map([['register-counter:state', '{"v":2}']]), { defaultFloat: '123.45' });
   assert.equal(damaged.get('float').value, '123.45');
