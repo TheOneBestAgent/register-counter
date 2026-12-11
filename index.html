@@ -313,6 +313,7 @@
       if (!record(saved) || saved.v !== 1) return null;
       if (!Number.isSafeInteger(saved.revision) || saved.revision < 1) return null;
       if (typeof saved.floatText !== 'string' || typeof saved.expectedPlusFloat !== 'boolean') return null;
+      if (saved.clearId !== undefined && saved.clearId !== null && typeof saved.clearId !== 'string') return null;
       if (!isWellFormedCount(saved.count)) return null;
       return saved;
     }
@@ -342,6 +343,8 @@
         const floatText = entry.floatText === undefined ? DEFAULT_FLOAT : entry.floatText;
         const expectedPlusFloat = entry.expectedPlusFloat === undefined ? false : entry.expectedPlusFloat;
         if (typeof floatText !== 'string' || typeof expectedPlusFloat !== 'boolean') continue;
+        const clearId = entry.clearId === undefined || entry.clearId === null ? null : entry.clearId;
+        if (clearId !== null && typeof clearId !== 'string') continue;
         clean.push({
           savedAt: entry.savedAt,
           count: normalizeCount(entry.count),
@@ -351,6 +354,7 @@
           summary: entry.summary,
           floatText,
           expectedPlusFloat,
+          clearId,
           cleared: entry.cleared === true
         });
       }
@@ -617,6 +621,8 @@
     let undoSnapshot;
     let copyTimer;
     let history = [];
+    let clearId = null;
+    let clearIdSequence = 0;
     // Read the saved default once. It seeds only a no-snapshot load, never a
     // normal load and never the live float while a shift is open.
     let settings = readSettings();
@@ -725,6 +731,7 @@
       count = saved.count;
       floatText = saved.floatText;
       expectedPlusFloat = saved.expectedPlusFloat;
+      clearId = typeof saved.clearId === 'string' ? saved.clearId : null;
       loadedRevision = saved.revision;
       // Remember the exact stored text this tab now trusts, so a same-revision
       // foreign write can be told apart from our own snapshot.
@@ -775,28 +782,33 @@
       return a.savedAt === b.savedAt && a.summary === b.summary && a.totalCents === b.totalCents;
     }
 
-    // A cleared entry is the same shift when its normalised count and total
-    // match, even if a retry gives it a new timestamp.
-    function sameArchivedShift(a, b) {
-      return a.cleared === true && b.cleared === true && a.totalCents === b.totalCents &&
-        JSON.stringify(normalizeCount(a.count)) === JSON.stringify(normalizeCount(b.count));
+    // A retried clear is the same attempt only when it carries the same
+    // persisted identity. Different shifts that happen to look identical keep
+    // their own archives.
+    function sameClearId(a, b) {
+      return typeof a.clearId === 'string' && a.clearId === b.clearId && a.cleared === true && b.cleared === true;
+    }
+
+    function matchesPersisted(candidate, entry) {
+      if (entry.cleared === true) return sameClearId(candidate, entry);
+      return sameHistoryEntry(candidate, entry);
     }
 
     function persistShift(entry) {
       const fresh = readHistory();
-      if (entry.cleared === true && fresh.some(candidate => sameArchivedShift(candidate, entry))) {
+      if (entry.cleared === true && entry.clearId && fresh.some(candidate => sameClearId(candidate, entry))) {
         return { saved: true, history: fresh };
       }
       const next = appendHistory(fresh, entry);
       if (!writeHistory(next)) return { saved: false, history: appendHistory(history, entry) };
       let confirmed = readHistory();
-      if (confirmed.some(candidate => sameHistoryEntry(candidate, entry))) return { saved: true, history: confirmed };
+      if (confirmed.some(candidate => matchesPersisted(candidate, entry))) return { saved: true, history: confirmed };
       // A writer replaced the list after our write. Merge into the fresh list
       // once more; only report success when the read-back contains our entry.
       const merged = appendHistory(readHistory(), entry);
       if (writeHistory(merged)) {
         confirmed = readHistory();
-        if (confirmed.some(candidate => sameHistoryEntry(candidate, entry))) return { saved: true, history: confirmed };
+        if (confirmed.some(candidate => matchesPersisted(candidate, entry))) return { saved: true, history: confirmed };
       }
       return { saved: false, history: appendHistory(history, entry) };
     }
@@ -867,7 +879,7 @@
         }
         const revision = saved.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Revision limit');
-        const snapshot = { v: 1, revision, count, floatText, expectedPlusFloat };
+        const snapshot = { v: 1, revision, count, floatText, expectedPlusFloat, clearId };
         const written = JSON.stringify(snapshot);
         localStorage.setItem(stateKey, written);
         lastWritten = written;
@@ -1462,13 +1474,39 @@
       toast.hidden = true;
     }
 
+    function newClearId() {
+      clearIdSequence += 1;
+      return globalThis.crypto?.randomUUID?.() ??
+        `${Date.now().toString(36)}-${clearIdSequence.toString(36)}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    // A clear attempt's identity is part of the saved snapshot, so a reload
+    // after a failed archive or reset can reuse it instead of minting a new
+    // one. If it cannot be saved, the clear must not proceed.
+    function ensureClearId() {
+      if (clearId) return true;
+      const previous = clearId;
+      clearId = newClearId();
+      if (!save()) {
+        clearId = previous;
+        return false;
+      }
+      return true;
+    }
+
+    function archiveCurrentShift() {
+      if (!ensureClearId()) return { saved: false, identitySaved: false, history };
+      return { ...persistShift(shiftEntry(true)), identitySaved: true };
+    }
+
     function applyShift(next, message) {
-      const previous = { count, floatText, expectedPlusFloat };
+      const previous = { count, floatText, expectedPlusFloat, clearId };
       // End the current edit before syncing the shift back to its inputs.
       if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
       count = next.count;
       floatText = next.floatText;
       expectedPlusFloat = next.expectedPlusFloat;
+      clearId = next.clearId === undefined ? clearId : next.clearId;
       floatInput.value = floatText;
       plusFloatInput.checked = expectedPlusFloat;
       if (!save()) {
@@ -1476,6 +1514,7 @@
         count = previous.count;
         floatText = previous.floatText;
         expectedPlusFloat = previous.expectedPlusFloat;
+        clearId = previous.clearId;
         floatInput.value = floatText;
         plusFloatInput.checked = expectedPlusFloat;
         render();
@@ -1497,17 +1536,19 @@
       // Only clear after the archive is confirmed. A failed archive keeps the
       // live shift on screen and leaves the Undo toast alone.
       const previous = { count, floatText, expectedPlusFloat };
-      const archived = persistShift(shiftEntry(true));
+      const archived = archiveCurrentShift();
       if (!archived.saved) {
         history = readHistory();
         renderHistory();
-        showText('shift-status', 'Nothing was cleared: the shift could not be archived. Keep this tab open and try again.');
+        showText('shift-status', archived.identitySaved
+          ? 'Nothing was cleared: the shift could not be archived. Keep this tab open and try again.'
+          : 'Nothing was cleared: the clear attempt could not be saved. Keep this tab open and try again.');
         return;
       }
       history = archived.history;
       renderHistory();
       const cleared = applyShift(
-        { count: emptyCount(), floatText: settings.defaultFloat, expectedPlusFloat },
+        { count: emptyCount(), floatText: settings.defaultFloat, expectedPlusFloat, clearId: null },
         'Count cleared. Undo available until the next New count. '
       );
       if (!cleared) {
@@ -1524,7 +1565,7 @@
 
     undoButton.addEventListener('click', () => {
       if (!undoSnapshot) return;
-      if (!applyShift(undoSnapshot, 'Count restored. ')) {
+      if (!applyShift({ ...undoSnapshot, clearId: null }, 'Count restored. ')) {
         showText('shift-status', 'The count could not be restored. Keep this tab open and try again.');
         return;
       }
@@ -1587,7 +1628,7 @@
         pulledCents: result.deposit ? String(result.deposit.pulledCents) : null,
         depositCents: result.deposit ? String(result.deposit.depositCents) : null,
         summary: summaryText(),
-        ...(cleared ? { cleared: true } : {})
+        ...(cleared ? { cleared: true, clearId } : {})
       };
     }
 
@@ -1613,7 +1654,8 @@
       const next = {
         count: normalizeCount(entry.count),
         floatText: entry.floatText,
-        expectedPlusFloat: entry.expectedPlusFloat
+        expectedPlusFloat: entry.expectedPlusFloat,
+        clearId: null
       };
       const previous = { count, floatText, expectedPlusFloat };
       if (!applyShift(next, 'Shift restored. Undo available. ')) {

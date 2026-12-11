@@ -1308,9 +1308,9 @@ test('New count restores the screen when the reset write fails after a confirmed
   ui.enter('b20-count', '2'); ui.enter('float', '50');
   ui.get('toast').hidden = true;
   const set = storage.set.bind(storage);
-  let armed = true;
+  let stateWrites = 0;
   storage.set = (key, value) => {
-    if (armed && key === 'register-counter:state') { armed = false; throw new Error('quota'); }
+    if (key === 'register-counter:state' && ++stateWrites === 2) throw new Error('quota');
     return set(key, value);
   };
   ui.get('new-count').fire('click');
@@ -1329,14 +1329,16 @@ test('a retry after a reset failure reuses the archived entry instead of duplica
   const storage = new Map(); const ui = app(storage);
   ui.enter('b20-count', '2'); ui.enter('float', '50');
   const set = storage.set.bind(storage);
-  let armed = true;
+  let stateWrites = 0;
   storage.set = (key, value) => {
-    if (armed && key === 'register-counter:state') { armed = false; throw new Error('quota'); }
+    if (key === 'register-counter:state' && ++stateWrites === 2) throw new Error('quota');
     return set(key, value);
   };
   ui.get('new-count').fire('click');
   storage.set = set;
   assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  const pendingId = JSON.parse(storage.get('register-counter:state')).clearId;
+  assert.equal(typeof pendingId, 'string');
   const reloaded = app(storage);
   assert.equal(reloaded.get('total').textContent, '$40.00');
   reloaded.get('new-count').fire('click');
@@ -1344,6 +1346,42 @@ test('a retry after a reset failure reuses the archived entry instead of duplica
   const saved = JSON.parse(storage.get('register-counter:history'));
   assert.equal(saved.length, 1);
   assert.equal(saved[0].cleared, true);
+  assert.equal(saved[0].clearId, pendingId);
+});
+
+test('two separate identical-total shifts both survive a clear', () => {
+  const storage = new Map(); const ui = app(storage);
+  for (const float of ['10', '15', '10']) {
+    ui.enter('b20-count', '2'); ui.enter('float', float);
+    ui.get('new-count').fire('click');
+    assert.equal(ui.get('total').textContent, '$0.00');
+  }
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 3);
+  assert.deepEqual(saved.map(entry => entry.floatText), ['10', '15', '10']);
+  assert.equal(new Set(saved.map(entry => entry.clearId)).size, 3);
+  assert.ok(saved.every(entry => entry.cleared === true && typeof entry.clearId === 'string'));
+});
+test('New count clears nothing when its clear-attempt identity cannot be saved', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const set = storage.set.bind(storage);
+  let armed = true;
+  storage.set = (key, value) => {
+    if (armed && key === 'register-counter:state') { armed = false; throw new Error('quota'); }
+    return set(key, value);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set;
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.equal(ui.storage.get('register-counter:history'), undefined);
+  assert.match(ui.get('shift-status').textContent, /Nothing was cleared/);
+  const snapshot = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(snapshot.count.rows.b20.count, '2');
+  assert.ok(snapshot.clearId === undefined || snapshot.clearId === null);
 });
 
 test('history entries keep float and POS mode, defaulting older entries', () => {
