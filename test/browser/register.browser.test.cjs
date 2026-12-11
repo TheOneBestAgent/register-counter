@@ -78,6 +78,8 @@ async function readClipboard(page) {
 
 // Layout is read after two frames so a focus-triggered scroll and the measured
 // toolbar spacer have settled. Every number comes from synthetic viewports.
+// This instrumentation sees resized layout only: it does not emulate text zoom,
+// a real keyboard overlay, a visual-viewport offset, or real devices.
 async function layoutMetrics(page) {
   await page.evaluate(() => new Promise(resolve =>
     requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -96,12 +98,41 @@ async function layoutMetrics(page) {
       ? rect(active.getBoundingClientRect()) : null;
     const reserved = parseFloat(
       getComputedStyle(document.documentElement).getPropertyValue('--stepper-space')) || 0;
+    const visibleBottom = Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight);
+    // Root/body checks cannot see clipping inside an element, so also read the
+    // scroll width of the nested panels and tables that hold the controls.
+    const scrollables = [...document.querySelectorAll('#tables, #tables .panel, #tables table, #end-of-shift, #settings')]
+      .map(element => ({
+        name: element.id || element.className || element.tagName,
+        overflow: element.scrollWidth - element.clientWidth
+      }));
+    const nestedControls = [...document.querySelectorAll('#tables .panel')].flatMap(panel => {
+      const panelRect = panel.getBoundingClientRect();
+      return [...panel.querySelectorAll('input, button')]
+        .map(element => ({ element, box: element.getBoundingClientRect() }))
+        .filter(({ box }) => box.width > 0 && box.height > 0)
+        .map(({ element, box }) => ({
+          id: element.id,
+          panel: panel.className,
+          overflowLeft: Math.max(0, panelRect.left - box.left),
+          overflowRight: Math.max(0, box.right - panelRect.right)
+        }));
+    });
+    const hitTargets = [...stepper.querySelectorAll('button')].map(button => {
+      const box = button.getBoundingClientRect();
+      const x = box.left + box.width / 2;
+      const y = box.top + box.height / 2;
+      const onScreen = x >= 0 && x <= window.innerWidth && y >= 0 && y <= visibleBottom;
+      const hit = onScreen ? document.elementFromPoint(x, y) : null;
+      return { id: button.id, onScreen, hit: !!hit && (hit === button || button.contains(hit)) };
+    });
     return {
       innerWidth: window.innerWidth,
       innerHeight: window.innerHeight,
-      visibleBottom: Math.min(window.innerHeight, window.visualViewport?.height ?? window.innerHeight),
+      visibleBottom,
       overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       bodyOverflowX: document.body.scrollWidth - document.body.clientWidth,
+      scrollables, nestedControls, hitTargets,
       stepperHidden: stepper.hidden,
       position: getComputedStyle(stepper).position,
       inFlow: document.body.classList.contains('stepper-in-flow'),
@@ -235,7 +266,18 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
           const metrics = await layoutMetrics(page);
           assert.ok(metrics.overflowX <= 1, `page overflows horizontally by ${metrics.overflowX}px`);
           assert.ok(metrics.bodyOverflowX <= 1, `body overflows horizontally by ${metrics.bodyOverflowX}px`);
+          for (const element of metrics.scrollables) {
+            assert.ok(element.overflow <= 1,
+              `${element.name} clips horizontally by ${element.overflow}px`);
+          }
+          for (const control of metrics.nestedControls) {
+            assert.ok(control.overflowLeft <= 0.5 && control.overflowRight <= 0.5,
+              `${control.id} leaves its ${control.panel} panel by ${control.overflowLeft}/${control.overflowRight}px`);
+          }
           assert.equal(metrics.stepperHidden, false);
+          assert.ok(metrics.stepperRect.top >= -1 &&
+            metrics.stepperRect.bottom <= metrics.visibleBottom + 1,
+            `toolbar ${metrics.stepperRect.top}..${metrics.stepperRect.bottom} is outside the viewport`);
           assert.equal(metrics.buttons.length, 6);
           for (const button of metrics.buttons) {
             assert.ok(button.left >= -0.5 && button.right <= metrics.innerWidth + 0.5,
@@ -243,7 +285,13 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
             assert.ok(button.top >= metrics.stepperRect.top - 0.5 &&
               button.bottom <= metrics.stepperRect.bottom + 0.5,
               `${button.id} is clipped by the toolbar`);
+            assert.ok(button.top >= -1 && button.bottom <= metrics.visibleBottom + 1,
+              `${button.id} is vertically outside the viewport`);
             assert.ok(button.height >= 40, `${button.id} is only ${button.height}px tall`);
+          }
+          for (const target of metrics.hitTargets) {
+            assert.ok(target.onScreen && target.hit,
+              `${target.id} is not a reachable hit target`);
           }
           if (width === 320) {
             assert.ok(metrics.buttonRows >= 2, 'the toolbar should wrap at 320px');
@@ -286,6 +334,10 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
             `${button.id} is outside the viewport in the flow fallback`);
           assert.ok(button.top >= -1 && button.bottom <= metrics.visibleBottom + 1,
             `${button.id} is vertically unreachable in the flow fallback`);
+        }
+        for (const target of metrics.hitTargets) {
+          assert.ok(target.onScreen && target.hit,
+            `${target.id} is not a reachable hit target in the flow fallback`);
         }
       } finally { await context.close(); }
     });
