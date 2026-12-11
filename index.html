@@ -458,7 +458,6 @@
 
     function planDeposit(rows, totalCents, floatCents) {
       const depositCents = totalCents > floatCents ? totalCents - floatCents : 0n;
-      const leaveCents = totalCents - depositCents;
       const belowFloatCents = totalCents < floatCents ? floatCents - totalCents : 0n;
       let remainderCents = depositCents;
       let pulls = [];
@@ -479,7 +478,10 @@
           remainderCents = depositCents - best.pulledCents;
         }
       }
-      return { leaveCents, depositCents, belowFloatCents, pulls, pulledCents: depositCents - remainderCents, remainderCents };
+      const pulledCents = depositCents - remainderCents;
+      // Leave in drawer follows what can actually be pulled, not the target.
+      const leaveCents = totalCents - pulledCents;
+      return { leaveCents, depositCents, belowFloatCents, pulls, pulledCents, remainderCents };
     }
 
     function revisionAction(loadedRevision, savedRevision, dirty) {
@@ -767,11 +769,16 @@
         if (event.storageArea && event.storageArea !== localStorage) return;
         // Read current storage rather than a potentially delayed event payload.
         const saved = readSnapshot();
-        if (revisionAction(loadedRevision, saved.revision, dirty) === 'sync') loadSnapshot(saved);
+        const action = revisionAction(loadedRevision, saved.revision, dirty);
+        if (action === 'conflict') byId('storage-conflict').hidden = false;
+        else if (action === 'sync') loadSnapshot(saved);
       } catch { byId('storage-notice').hidden = false; }
     });
     byId('load-theirs').addEventListener('click', () => {
-      try { loadSnapshot(readSnapshot()); } catch { byId('storage-notice').hidden = false; }
+      try {
+        loadSnapshot(readSnapshot());
+        byId('storage-notice').hidden = true;
+      } catch { byId('storage-notice').hidden = false; }
     });
     byId('keep-mine').addEventListener('click', () => { save(true); render(); });
     byId('copy-damaged').addEventListener('click', async () => {

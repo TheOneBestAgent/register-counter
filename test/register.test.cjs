@@ -113,6 +113,16 @@ test('below float leaves everything', () => {
   const p = plan({ b20: 1 }, '50');
   assert.equal(p.depositCents, 0n); assert.equal(p.leaveCents, 2000n); assert.equal(p.belowFloatCents, 3000n);
 });
+test('leave in drawer follows the achievable pull, not the target deposit', () => {
+  const p = plan({ c25: 3 }, '.20');
+  assert.equal(p.depositCents, 55n);
+  assert.equal(p.pulledCents, 50n);
+  assert.equal(p.leaveCents, 25n);
+  assert.equal(p.remainderCents, 5n);
+  const ui = app(); ui.enter('c25-count', '3'); ui.enter('float', '.20');
+  assert.equal(ui.get('leave').textContent, '$0.25');
+  assert.equal(ui.get('deposit').textContent, '$0.50 of $0.55 target');
+});
 for (const denom of M.DENOMS.filter(d => d.roll)) {
   test(`${denom.label} rolls, counts and fixed amounts sync`, () => {
     const count = M.emptyCount(); const row = count.rows[denom.id];
@@ -195,7 +205,7 @@ test('summary text is built from data with an exact stable string', async () => 
     'Register count — 2026-12-11 09:05',
     '25¢: 3 → $0.75',
     'Total: $0.75',
-    'Float: $0.20 · Leave: $0.20 · Deposit: $0.50 of $0.55 target',
+    'Float: $0.20 · Leave: $0.25 · Deposit: $0.50 of $0.55 target',
     'Pull: 25¢ ×2',
     'Pulls total $0.50; $0.05 short of the exact deposit, so adjust by hand.',
     'Expected: $0.75 · Balanced vs $0.75 expected'
@@ -646,9 +656,7 @@ test('unavailable storage keeps edits usable and warns, then detects conflict on
   const event = { preventDefault() { this.prevented = true; } }; a.event('beforeunload', event);
   assert.equal(event.prevented, true);
   storage.set = set; b.enter('b1-count', '1'); a.storageEvent();
-  assert.equal(a.get('storage-conflict').hidden, true);
-  // The next save, not the incoming event, surfaces the conflict.
-  a.enter('b20-count', '2');
+  // The incoming foreign revision surfaces the conflict immediately.
   assert.equal(a.get('storage-conflict').hidden, false);
   assert.equal(a.get('total').textContent, '$40.00');
   a.get('keep-mine').fire('click'); assert.equal(app(storage).get('total').textContent, '$40.00');
@@ -708,6 +716,22 @@ test('an unresolved conflict keeps the beforeunload warning until a choice lands
   const after = { preventDefault() { this.prevented = true; } };
   b.event('beforeunload', after);
   assert.equal(after.prevented, undefined);
+});
+test('a foreign revision while dirty shows the conflict choices, and Load theirs clears the warning', () => {
+  const storage = new Map(); const a = app(storage); const b = app(storage);
+  const set = storage.set.bind(storage);
+  storage.set = () => { throw new Error('quota'); };
+  b.enter('b1-count', '1');
+  assert.equal(b.get('storage-notice').hidden, false);
+  storage.set = set;
+  a.enter('b20-count', '2');
+  b.storageEvent();
+  assert.equal(b.get('storage-conflict').hidden, false);
+  assert.equal(b.get('total').textContent, '$1.00');
+  b.get('load-theirs').fire('click');
+  assert.equal(b.get('total').textContent, '$40.00');
+  assert.equal(b.get('storage-conflict').hidden, true);
+  assert.equal(b.get('storage-notice').hidden, true);
 });
 
 for (const [field, delta, row] of [['b100-count', '1', 'b100'], ['c1-rolls', '-1', 'c1']]) {
