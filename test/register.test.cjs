@@ -2027,3 +2027,48 @@ test('the damaged surface explains the stored record and the current view withou
   assert.doesNotMatch(untouchedMessage, /reset to a clean count/);
   assert.doesNotMatch(untouchedMessage, /\$/);
 });
+
+test('a reset conflict is described from the rolled-back snapshot the buttons act on', () => {
+  for (const choice of ['keep-mine', 'load-theirs']) {
+    const storage = new Map(); const ui = app(storage);
+    ui.enter('b20-count', '2'); ui.enter('float', '10');
+    const foreign = JSON.stringify({
+      v: 1, revision: 99, count: counted({ b20: 1 }), floatText: '200', expectedPlusFloat: true
+    });
+    const set = storage.set.bind(storage);
+    let injected = false;
+    storage.set = (key, value) => {
+      const result = set(key, value);
+      if (!injected && key === 'register-counter:history') {
+        injected = true;
+        set('register-counter:state', foreign);
+      }
+      return result;
+    };
+    ui.get('new-count').fire('click');
+    storage.set = set;
+    assert.equal(ui.get('storage-conflict').hidden, false, choice);
+    const message = ui.get('storage-conflict-message').textContent;
+    assert.match(message, /This tab's count: \$40\.00 total, \$10\.00 float/, choice);
+    assert.match(message, /Stored count: \$20\.00 total, \$200\.00 float/, choice);
+    assert.equal(ui.get('total').textContent, '$40.00', choice);
+    assert.equal(ui.get('float').value, '10', choice);
+    ui.get(choice).fire('click');
+    if (choice === 'keep-mine') {
+      assert.equal(ui.get('total').textContent, '$40.00', choice);
+      assert.equal(ui.get('float').value, '10', choice);
+      assert.equal(ui.get('expected-plus-float').checked, false, choice);
+      const saved = JSON.parse(storage.get('register-counter:state'));
+      assert.equal(saved.count.rows.b20.count, '2', choice);
+      assert.equal(saved.floatText, '10', choice);
+      assert.equal(saved.expectedPlusFloat, false, choice);
+    } else {
+      assert.equal(ui.get('total').textContent, '$20.00', choice);
+      assert.equal(ui.get('float').value, '200', choice);
+      assert.equal(ui.get('expected-plus-float').checked, true, choice);
+      const saved = JSON.parse(storage.get('register-counter:state'));
+      assert.equal(saved.count.rows.b20.count, '1', choice);
+      assert.equal(saved.floatText, '200', choice);
+    }
+  }
+});

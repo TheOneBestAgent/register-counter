@@ -640,6 +640,8 @@
     let pendingAttemptLabel = null;
     let verificationConflict = null;
     let saveLabel = null;
+    let deferConflict = false;
+    let deferredConflictRead = null;
     // Read the saved default once. It seeds only a no-snapshot load, never a
     // normal load and never the live float while a shift is open.
     let settings = readSettings();
@@ -888,7 +890,7 @@
         if (requiredRaw !== null && raw !== requiredRaw) {
           // A forced retry may bypass a revision change, never a record that is
           // no longer the one the operator acknowledged.
-          showRevisionConflict(read);
+          reportRevisionConflict(read);
           if (damagedText !== null) updateDamagedBanner();
           return 'rejected';
         }
@@ -918,7 +920,7 @@
         const hasBaseline = loadedRevision >= 1 && lastWritten !== null;
         const conflict = saved.revision !== loadedRevision || (hasBaseline && raw !== lastWritten);
         if (!force && conflict) {
-          showRevisionConflict(read);
+          reportRevisionConflict(read);
           return 'rejected';
         }
         const revision = saved.revision + 1;
@@ -962,7 +964,7 @@
           // dirty so the cashier can choose between the two shifts.
           let storedRead = null;
           try { storedRead = readSnapshot(); } catch { /* Name what can be read. */ }
-          showRevisionConflict(storedRead);
+          reportRevisionConflict(storedRead);
           return 'rejected';
         }
         loadedRevision = revision;
@@ -1035,7 +1037,7 @@
         }
         if (action === 'conflict' || currentSameRevision || eventSameRevision) {
           if (currentSameRevision || eventSameRevision) dirty = true;
-          showRevisionConflict(read);
+          reportRevisionConflict(read);
         } else if (action === 'sync') loadSnapshot(read);
       } catch { byId('storage-notice').hidden = false; }
     });
@@ -1097,6 +1099,13 @@
       byId('storage-conflict-message').textContent = 'Counts changed in another tab. Choose which count to keep.';
       byId('keep-mine').textContent = 'Keep this tab\'s count';
       byId('load-theirs').textContent = 'Keep stored count';
+    }
+    function reportRevisionConflict(read) {
+      if (deferConflict) {
+        deferredConflictRead = read;
+        return;
+      }
+      showRevisionConflict(read);
     }
     function showRevisionConflict(read) {
       const lines = [candidateLine('This tab\'s count', { count, floatText, expectedPlusFloat })];
@@ -1755,10 +1764,13 @@
       if (clearId === null) clearShift = null;
       let outcome;
       saveLabel = label;
+      deferConflict = true;
+      deferredConflictRead = null;
       try {
         outcome = save();
       } finally {
         saveLabel = null;
+        deferConflict = false;
       }
       if (outcome === 'rejected') {
         // Storage still holds the previous shift, so do not pretend it changed.
@@ -1770,8 +1782,14 @@
         floatInput.value = floatText;
         plusFloatInput.checked = expectedPlusFloat;
         render();
+        // Only now is the banner built from the snapshot Keep this tab's count
+        // will actually write; the tentative reset can never supply its figures.
+        const conflict = deferredConflictRead;
+        deferredConflictRead = null;
+        if (conflict) showRevisionConflict(conflict);
         return 'rejected';
       }
+      deferredConflictRead = null;
       if (outcome === 'unverified') {
         // The write may have landed, but it cannot be read back. Leave the
         // visible screen alone and let the caller ask for a reload instead of
