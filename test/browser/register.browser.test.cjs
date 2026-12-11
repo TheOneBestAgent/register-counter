@@ -124,5 +124,21 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
         assert.equal(await page.textContent('#total'), '$20.00');
       } finally { await context.close(); }
     });
+
+    test('Download JSON saves the live shift and its history', async () => {
+      const { context, page } = await open(track);
+      try {
+        await page.locator('#b20-count').fill('1');
+        const downloaded = page.waitForEvent('download');
+        await page.locator('#download').click();
+        const download = await downloaded;
+        assert.match(download.suggestedFilename(), /^register-counter-\d{4}-\d{2}-\d{2}-\d{4}\.json$/);
+        const payload = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+        assert.deepEqual(Object.keys(payload), ['state', 'history']);
+        assert.equal(payload.state.count.rows.b20.count, '1');
+        assert.equal(payload.state.floatText, '300.00');
+        assert.deepEqual(payload.history, []);
+      } finally { await context.close(); }
+    });
   });
 }

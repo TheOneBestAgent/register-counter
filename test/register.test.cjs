@@ -52,6 +52,11 @@ function app(storage = new Map(), options = {}) {
     setAttribute(key, value) { this.attributes[key] = value; }
     removeAttribute(key) { delete this.attributes[key]; }
     addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler); }
+    click() { this.fire('click'); }
+    remove() {
+      if (!this.parent) return;
+      this.parent.children = this.parent.children.filter(child => child !== this);
+    }
     fire(type, extra = {}) {
       const event = { currentTarget: this, target: this, preventDefault() {}, ...extra };
       // Real clicks bubble. Walk the parent chain so delegated listeners see
@@ -88,14 +93,23 @@ function app(storage = new Map(), options = {}) {
   document.createElement = tag => new Element(tag);
   const windowListeners = {};
   const copied = [];
+  const downloads = [];
+  class Blob {
+    constructor(parts, options = {}) { this.parts = parts; this.type = options.type; }
+  }
+  const URL = {
+    createObjectURL(blob) { downloads.push(blob); return `blob:test/${downloads.length}`; },
+    revokeObjectURL() {}
+  };
   const context = vm.createContext({ navigator: { clipboard: { writeText: async value => { copied.push(value); } } },
     addEventListener: (type, handler) => { windowListeners[type] = handler; }, document, HTMLInputElement: Element, supportsBigInt: true,
+    Blob, URL,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(script('model'), context);
   if (options.defaultFloat !== undefined) context.RegisterModel.DEFAULT_FLOAT = options.defaultFloat;
   vm.runInContext(script('ui'), context);
-  return { storage, context, document, copied, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
+  return { storage, context, document, copied, downloads, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
       elements.get(id).focus();
@@ -254,6 +268,26 @@ test('summary text is built from data with an exact stable string', async () => 
     'Pulls total $0.50; $0.05 short of the exact deposit, so adjust by hand.',
     'Expected: $0.75 · Balanced vs $0.75 expected'
   ].join('\n'));
+});
+test('Download JSON exports the current shift and its history as one payload', async () => {
+  const ui = app();
+  ui.enter('b20-count', '2'); ui.enter('float', '10');
+  ui.get('expected-plus-float').checked = true; ui.get('expected-plus-float').fire('change');
+  ui.get('save-shift').fire('click');
+  ui.get('download').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.get('download').textContent, 'Downloaded');
+  assert.equal(ui.downloads.length, 1);
+  assert.equal(ui.downloads[0].type, 'application/json');
+  const payload = JSON.parse(ui.downloads[0].parts.join(''));
+  assert.deepEqual(Object.keys(payload), ['state', 'history']);
+  assert.equal(payload.state.count.rows.b20.count, '2');
+  assert.equal(payload.state.floatText, '10');
+  assert.equal(payload.state.expectedPlusFloat, true);
+  assert.equal(payload.history.length, 1);
+  assert.equal(payload.history[0].totalCents, '4000');
+  assert.equal(payload.history[0].floatText, '10');
+  assert.doesNotMatch(JSON.stringify(payload), /password|secret|token/i);
 });
 const damageKey = 'register-counter:state:damaged';
 function damagedCopies(storage) {
@@ -2014,12 +2048,16 @@ test('Copy is unavailable while a reset is pending and matches after reconciliat
   restoreStorage();
   assert.equal(ui.get('verification-pending').hidden, false);
   assert.equal(ui.get('copy').disabled, true);
+  assert.equal(ui.get('download').disabled, true);
   ui.get('copy').fire('click');
+  ui.get('download').fire('click');
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(ui.copied.length, 0);
+  assert.equal(ui.downloads.length, 0);
   ui.get('verification-retry').fire('click');
   assert.equal(ui.get('verification-pending').hidden, true);
   assert.equal(ui.get('copy').disabled, false);
+  assert.equal(ui.get('download').disabled, false);
   ui.get('copy').fire('click');
   await new Promise(resolve => setImmediate(resolve));
   assert.match(ui.copied.at(-1), /Total: \$0\.00/);
