@@ -328,13 +328,23 @@ test('a still-unbackupable damaged record stays intact and the page stays usable
   assert.equal(ui.get('total').textContent, '$1.00');
   assert.equal(storage.get('register-counter:state'), damaged);
   assert.equal(ui.get('storage-notice').hidden, false);
-  // After exporting the copy, the explicit choice lets the record be replaced.
+  // Keep mine is refused while the damaged record has no backup.
+  ui.get('keep-mine').fire('click');
+  assert.equal(storage.get('register-counter:state'), damaged);
+  assert.equal(ui.get('storage-notice').hidden, false);
+  // After exporting the copy, continue retries the suspended save at once.
   ui.get('continue-damaged').fire('click');
-  ui.enter('b5-count', '1');
   const saved = JSON.parse(storage.get('register-counter:state'));
   assert.equal(saved.count.rows.b1.count, '1');
-  assert.equal(saved.count.rows.b5.count, '1');
-  assert.equal(ui.get('total').textContent, '$6.00');
+  assert.equal(ui.get('total').textContent, '$1.00');
+  assert.equal(ui.get('storage-conflict').hidden, true);
+  assert.equal(ui.get('storage-notice').hidden, true);
+  // The copy stays available even after replacement, and dismiss closes it.
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.equal(ui.get('copy-damaged').hidden, false);
+  assert.equal(ui.get('continue-damaged').hidden, true);
+  ui.get('dismiss-damaged').fire('click');
+  assert.equal(ui.get('storage-damaged').hidden, true);
 });
 test('detecting a damaged record does not claim the view was reset', () => {
   const storage = new Map(); const ui = app(storage);
@@ -880,6 +890,18 @@ test('a delayed same-revision event does not auto-sync a clean losing tab', () =
   assert.equal(ui.get('total').textContent, '$1.00');
   ui.get('load-theirs').fire('click');
   assert.equal(ui.get('total').textContent, '$40.00');
+});
+test('a stale event after clear and revision reuse does not conflict when storage matches this tab', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b1-count', '1');
+  const stale = storage.get('register-counter:state');
+  storage.clear();
+  ui.storageEvent({ key: null });
+  ui.enter('b20-count', '1');
+  assert.equal(ui.get('total').textContent, '$20.00');
+  ui.storageEvent({ key: 'register-counter:state', newValue: stale });
+  assert.equal(ui.get('storage-conflict').hidden, true);
+  assert.equal(ui.get('total').textContent, '$20.00');
 });
 
 test('a save that has not landed warns before navigation, and a landed save clears the warning', () => {

@@ -116,6 +116,7 @@
       <p id="storage-damaged-copy"></p>
       <button type="button" id="copy-damaged">Copy damaged text</button>
       <button type="button" id="continue-damaged" hidden>I copied it — continue</button>
+      <button type="button" id="dismiss-damaged">Dismiss</button>
     </div>
     <p class="hint" id="storage-notice" hidden>Autosave is unavailable in this browser. Don't close this tab until you're done.</p>
     <p class="hint" id="instructions">Type a count or an amount on any row. Rolls add to the row. If you typed an amount, it stays fixed when you change rolls, and the loose count adjusts. You can type sums like 40+40+12 in any count. Enter moves down the column. Left and right arrows step through rolls, then loose coins, then on to the next denomination.</p>
@@ -586,6 +587,7 @@
     let damagedPendingRaw = null;
     let damagedAcceptedRaw = null;
     let damagedResetApplied = false;
+    let damagedDismissed = false;
     let lastWritten = null;
 
     // Count, float and POS mode are one atomic localStorage write. Old keys are
@@ -615,8 +617,13 @@
       byId('storage-damaged-copy').textContent = damagedBackedUp
         ? 'A durable copy of the damaged data was kept in this browser.'
         : 'No durable copy was made. Keep this tab open and copy the damaged text before closing it.';
-      byId('continue-damaged').hidden = damagedPendingRaw === null;
-      byId('storage-damaged').hidden = false;
+      let stillDamaged = false;
+      if (damagedPendingRaw !== null) {
+        try { stillDamaged = localStorage.getItem(stateKey) === damagedPendingRaw; } catch { /* Keep it available. */ }
+      }
+      byId('continue-damaged').hidden = !stillDamaged;
+      byId('dismiss-damaged').hidden = false;
+      if (!damagedDismissed) byId('storage-damaged').hidden = false;
     }
 
     function applyDamagedReset() {
@@ -627,7 +634,10 @@
 
     function recoverDamaged(raw) {
       if (damagedAcceptedRaw === raw) return;
-      if (damagedText !== raw) damagedResetApplied = false;
+      if (damagedText !== raw) {
+        damagedResetApplied = false;
+        damagedDismissed = false;
+      }
       damagedText = raw;
       try {
         backupDamaged(raw);
@@ -737,6 +747,7 @@
         if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
         assignSnapshot(read);
         if (read.damaged) applyDamagedReset();
+        else if (damagedText !== null) updateDamagedBanner();
         floatInput.value = floatText;
         render();
       } finally { applying = false; }
@@ -792,6 +803,7 @@
         dirty = false;
         byId('storage-conflict').hidden = true;
         byId('storage-notice').hidden = true;
+        if (damagedText !== null) updateDamagedBanner();
       } catch {
         byId('storage-notice').hidden = false;
       }
@@ -830,10 +842,11 @@
         const raw = read.raw;
         const hasBaseline = loadedRevision >= 1 && lastWritten !== null;
         const action = revisionAction(loadedRevision, saved.revision, dirty);
-        const currentSameRevision = hasBaseline &&
+        const tabMatchesStorage = lastWritten !== null && raw === lastWritten;
+        const currentSameRevision = hasBaseline && !tabMatchesStorage &&
           saved.revision === loadedRevision && raw !== lastWritten;
         let eventSameRevision = false;
-        if (hasBaseline && typeof event.newValue === 'string' &&
+        if (hasBaseline && !tabMatchesStorage && typeof event.newValue === 'string' &&
             (event.key === stateKey || event.key === null)) {
           try {
             const incoming = JSON.parse(event.newValue);
@@ -856,9 +869,22 @@
     byId('keep-mine').addEventListener('click', () => { save(true); render(); });
     byId('continue-damaged').addEventListener('click', () => {
       // The operator explicitly accepts replacing the damaged record after
-      // exporting it; this is the only way past a blocked backup.
-      damagedAcceptedRaw = damagedText;
+      // exporting it. Retry the suspended Keep mine, but only if the record on
+      // screen is still the acknowledged one.
+      const acknowledged = damagedText;
+      damagedAcceptedRaw = acknowledged;
       damagedPendingRaw = null;
+      let stillDamaged = false;
+      try { stillDamaged = localStorage.getItem(stateKey) === acknowledged; } catch { /* Do not retry blindly. */ }
+      if (stillDamaged) {
+        save(true);
+        render();
+      } else {
+        updateDamagedBanner();
+      }
+    });
+    byId('dismiss-damaged').addEventListener('click', () => {
+      damagedDismissed = true;
       byId('storage-damaged').hidden = true;
     });
     byId('copy-damaged').addEventListener('click', async () => {
