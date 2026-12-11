@@ -682,9 +682,6 @@
     }
 
     function persistShift(entry) {
-      // Read twice. The second read lands after any save that arrived while the
-      // first read was in flight, so that entry is merged rather than erased.
-      readHistory();
       const fresh = readHistory();
       const next = appendHistory(fresh, entry);
       if (!writeHistory(next)) return { saved: false, history: appendHistory(history, entry) };

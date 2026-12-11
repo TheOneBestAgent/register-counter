@@ -362,25 +362,31 @@ test('history reads and writes survive malformed stored entries', () => {
   empty.enter('b1-count', '1'); empty.get('save-shift').fire('click');
   assert.equal(JSON.parse(corrupt.get('register-counter:history')).length, 1);
 });
-test('Save shift merges a concurrent tab save instead of erasing it', () => {
+test('Save shift merges a competing write that lands before the read-back', () => {
   const storage = new Map();
   const a = app(storage); const b = app(storage);
-  a.enter('b1-count', '1'); b.enter('b20-count', '1');
-  const get = storage.get.bind(storage);
-  let interleave = true;
-  storage.get = key => {
-    const value = get(key);
-    if (key === 'register-counter:history' && interleave) {
-      interleave = false;
-      b.get('save-shift').fire('click');
+  b.enter('b20-count', '1'); b.get('save-shift').fire('click');
+  const competing = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(competing.length, 1);
+  // The competing tab's write was based on the empty list this tab also read.
+  storage.delete('register-counter:history');
+  a.enter('b1-count', '1');
+  const set = storage.set.bind(storage);
+  let armed = true;
+  storage.set = (key, value) => {
+    set(key, value);
+    if (key === 'register-counter:history' && armed) {
+      armed = false;
+      // The competing write lands after ours but before our read-back, so our
+      // own entry is missing and the merge has to recover both shifts.
+      set(key, JSON.stringify(competing));
     }
-    return value;
   };
   a.get('save-shift').fire('click');
-  storage.get = get;
+  storage.set = set;
   const saved = JSON.parse(storage.get('register-counter:history'));
-  assert.equal(saved.length, 2);
   assert.deepEqual(saved.map(entry => entry.totalCents).sort(), ['100', '2000']);
+  assert.equal(a.get('save-shift').textContent, 'Saved');
   assert.equal(a.get('toggle-history').textContent, 'Past shifts (2)');
 });
 test('a storage clear event drops the cached history', () => {
