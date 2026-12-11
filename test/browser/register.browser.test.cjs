@@ -263,7 +263,8 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
 
     test('an emulated keyboard shrink moves the toolbar into the flow and keeps the field visible', async () => {
       // This is emulated by resizing the synthetic viewport, not a real soft
-      // keyboard. Real on-screen keyboards and touch hardware are unverified.
+      // keyboard. Real on-screen keyboards, visual-viewport offsets, text zoom
+      // and real devices are not covered by this resize emulation.
       const { context, page } = await open(track, { viewport: { width: 320, height: 844 } });
       try {
         await page.locator('#b100-count').focus();
@@ -276,10 +277,55 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
         assert.ok(metrics.activeRect.top >= -1);
         assert.ok(metrics.activeRect.bottom <= metrics.visibleBottom + 1,
           `focused field bottom ${metrics.activeRect.bottom} is below the viewport ${metrics.visibleBottom}`);
+        // In-flow is not enough: the toolbar itself must still be on screen.
+        assert.ok(metrics.stepperRect.top >= -1 &&
+          metrics.stepperRect.bottom <= metrics.visibleBottom + 1,
+          `toolbar ${metrics.stepperRect.top}..${metrics.stepperRect.bottom} is outside the viewport`);
         for (const button of metrics.buttons) {
           assert.ok(button.left >= -0.5 && button.right <= metrics.innerWidth + 0.5,
             `${button.id} is outside the viewport in the flow fallback`);
+          assert.ok(button.top >= -1 && button.bottom <= metrics.visibleBottom + 1,
+            `${button.id} is vertically unreachable in the flow fallback`);
         }
+      } finally { await context.close(); }
+    });
+
+    test('expanding the viewport restores the fixed toolbar and a working stepper on the focused field', async () => {
+      // Shrink then expand without blurring. The stepper taps must change the
+      // count while the input keeps focus in both engines.
+      const { context, page } = await open(track, { viewport: { width: 320, height: 844 } });
+      try {
+        const input = page.locator('#b100-count');
+        await input.focus();
+        const readCount = async () => Number(await input.inputValue() || 0);
+        const beforeShrink = await readCount();
+
+        await page.setViewportSize({ width: 320, height: 420 });
+        const shrunk = await layoutMetrics(page);
+        assert.equal(shrunk.inFlow, true);
+        assert.equal(shrunk.position, 'static');
+        assert.ok(shrunk.stepperRect.top >= -1 &&
+          shrunk.stepperRect.bottom <= shrunk.visibleBottom + 1,
+          'the in-flow toolbar must be reachable');
+        await page.locator('#stepper-plus-1').click();
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'b100-count');
+        assert.equal(await readCount(), beforeShrink + 1);
+
+        await page.setViewportSize({ width: 320, height: 844 });
+        const expanded = await layoutMetrics(page);
+        assert.equal(expanded.inFlow, false);
+        assert.equal(expanded.position, 'fixed');
+        assert.ok(expanded.reserved + 0.5 >= expanded.stepperRect.height,
+          `reserved ${expanded.reserved}px is less than toolbar ${expanded.stepperRect.height}px`);
+        assert.equal(expanded.activeId, 'b100-count');
+        assert.ok(expanded.stepperRect.top >= -1 &&
+          expanded.stepperRect.bottom <= expanded.visibleBottom + 1,
+          'the restored fixed toolbar must be on screen');
+        assert.ok(expanded.activeRect.bottom <= expanded.stepperRect.top + 1,
+          'the focused field must stay above the restored fixed toolbar');
+        await page.locator('#stepper-plus-1').click();
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'b100-count');
+        assert.equal(await readCount(), beforeShrink + 2);
       } finally { await context.close(); }
     });
 

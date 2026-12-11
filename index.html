@@ -2073,6 +2073,7 @@
 
     // Touch toolbar: −1/+1/+5/+10 and Next, for the focused count or rolls field.
     const stepper = byId('stepper');
+    const stepperHome = { parent: stepper.parentNode, next: stepper.nextSibling };
     const coarse = matchMedia('(pointer: coarse)');
 
     function showStepper(index, name) {
@@ -2138,8 +2139,21 @@
       if (stepperInFlow === inFlow) return;
       stepperInFlow = inFlow;
       document.body.classList.toggle('stepper-in-flow', inFlow);
-      if (inFlow) setStepperSpace(0);
-      else measureStepperSpace();
+      if (inFlow) {
+        // Keep the toolbar beside the panel holding the focused field instead
+        // of stranding it at the end of the document.
+        const active = document.activeElement;
+        const panel = active && typeof active.closest === 'function' ? active.closest('.panel') : null;
+        if (panel && typeof panel.after === 'function' && stepper.parentNode !== panel) panel.after(stepper);
+        setStepperSpace(0);
+      } else {
+        if (stepperHome.next && stepperHome.next.parentNode === stepperHome.parent) {
+          stepperHome.parent.insertBefore(stepper, stepperHome.next);
+        } else {
+          stepperHome.parent.append(stepper);
+        }
+        measureStepperSpace();
+      }
     }
 
     function keyboardNarrowsViewport() {
@@ -2186,6 +2200,20 @@
       }
     }
 
+    function keepStepperVisible() {
+      if (typeof stepper.getBoundingClientRect !== 'function' || typeof globalThis.scrollTo !== 'function') return;
+      const toolbar = stepper.getBoundingClientRect();
+      const viewport = globalThis.visualViewport;
+      const visibleBottom = Math.min(
+        typeof globalThis.innerHeight === 'number' ? globalThis.innerHeight : Infinity,
+        viewport && typeof viewport.height === 'number' ? viewport.height : Infinity
+      );
+      if (toolbar.top < 0 || toolbar.bottom > visibleBottom) {
+        const overflow = toolbar.bottom - (visibleBottom - 8);
+        globalThis.scrollTo(globalThis.scrollX ?? 0, (globalThis.scrollY ?? 0) + overflow);
+      }
+    }
+
     function syncStepperLayout({ afterFocus = false } = {}) {
       if (stepper.hidden) {
         setStepperInFlow(false);
@@ -2195,12 +2223,20 @@
       if (keyboardNarrowsViewport()) {
         setStepperInFlow(true);
         keepActiveFieldVisible();
+        keepStepperVisible();
         return;
       }
+      // The keyboard-like shrink is over. Try the fixed toolbar again on the
+      // same focused field; if it still overlaps, the fallback above wins.
+      if (stepperInFlow) setStepperInFlow(false);
       if (!stepperInFlow) measureStepperSpace();
       if (afterFocus) {
         keepActiveFieldVisible();
         if (toolbarCoversActiveField()) setStepperInFlow(true);
+      }
+      if (stepperInFlow) {
+        keepActiveFieldVisible();
+        keepStepperVisible();
       }
     }
 
