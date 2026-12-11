@@ -422,6 +422,21 @@
       };
     }
 
+    // One shape for a pull, built by both the greedy and the bounded search.
+    // Coins split into whole rolls plus loose pieces; bills have no roll, so
+    // their rolls stay zero and every piece is loose. Keeping this in one
+    // helper stops the two planners from describing the same pull differently.
+    function makePull(denom, pieces) {
+      const { id, cents, roll } = denom;
+      return {
+        id,
+        pieces,
+        cents: pieces * cents,
+        rolls: roll ? pieces / roll : 0n,
+        loose: roll ? pieces % roll : pieces
+      };
+    }
+
     function bestPull(rows, target, minimum) {
       // Every denomination divides $100. A pick is r pieces (worth < $100)
       // plus k-piece $100 blocks. For a fixed r, any number of blocks from
@@ -500,12 +515,13 @@
       }
       let blocksLeft = bestBlocks;
       const pulls = [];
-      for (const [i, { id, cents }] of largestFirst.entries()) {
+      for (const [i, denom] of largestFirst.entries()) {
+        const { id, cents } = denom;
         const k = block / cents;
         const capacity = (rows[id].pieces - residues[i]) / k;
         const used = capacity < blocksLeft ? capacity : blocksLeft;
         const pieces = residues[i] + used * k;
-        if (pieces) pulls.push({ id, pieces, cents: pieces * cents });
+        if (pieces) pulls.push(makePull(denom, pieces));
         blocksLeft -= used;
       }
       return { pulls, pulledCents: bestCents };
@@ -516,14 +532,15 @@
       const belowFloatCents = totalCents < floatCents ? floatCents - totalCents : 0n;
       let remainderCents = depositCents;
       let pulls = [];
-      for (const { id, cents } of largestFirst) {
+      for (const denom of largestFirst) {
+        const { cents } = denom;
         if (remainderCents === 0n) break;
         const needed = remainderCents / cents;
-        const available = rows[id].pieces;
+        const available = rows[denom.id].pieces;
         const pieces = needed < available ? needed : available;
         if (pieces === 0n) continue;
         const pulled = pieces * cents;
-        pulls.push({ id, pieces, cents: pulled });
+        pulls.push(makePull(denom, pieces));
         remainderCents -= pulled;
       }
       if (remainderCents) {
@@ -1264,6 +1281,16 @@
       return pulled === target ? achievable : `${achievable} of ${formatCents(target)} target`;
     }
 
+    function pullDetail(pull) {
+      const denom = DENOMS.find(({ id }) => id === pull.id);
+      if (!denom.roll) return '';
+      const parts = [];
+      if (pull.rolls) parts.push(`${integer.format(pull.rolls)} ${pull.rolls === 1n ? 'roll' : 'rolls'}`);
+      if (pull.loose) parts.push(`${integer.format(pull.loose)} loose`);
+      if (!parts.length) return '';
+      return `${parts.join(' + ')}${pull.loose ? ', opens a roll' : ''}`;
+    }
+
     function depositLabel(deposit) {
       return amountLabel(deposit.pulledCents, deposit.depositCents);
     }
@@ -1378,18 +1405,23 @@
       showText('below-float', belowFloatMessage(deposit));
       showText('remainder', remainderMessage(deposit));
 
-      const pulls = new Map(deposit.pulls.map(({ id, pieces }) => [id, pieces]));
+      const pulls = new Map(deposit.pulls.map(pull => [pull.id, pull]));
       pullBody.replaceChildren();
       for (const { id, label } of [...DENOMS].reverse()) {
         const { pieces } = counted[id];
         if (!pieces) continue;
-        const pull = pulls.get(id) ?? 0n;
+        const pull = pulls.get(id);
+        const pulled = pull ? pull.pieces : 0n;
         const line = pullBody.insertRow();
         const heading = document.createElement('th');
         heading.scope = 'row';
         heading.textContent = label;
         line.append(heading);
-        for (const value of [pieces, pull, pieces - pull]) line.insertCell().textContent = integer.format(value);
+        const detail = pull ? pullDetail(pull) : '';
+        const pullText = `${integer.format(pulled)}${detail ? ` · ${detail}` : ''}`;
+        for (const value of [integer.format(pieces), pullText, integer.format(pieces - pulled)]) {
+          line.insertCell().textContent = value;
+        }
       }
       byId('pulls').hidden = !pullBody.rows.length;
     }
@@ -1913,7 +1945,10 @@
         if (belowFloat) lines.push(belowFloat);
         if (deposit.pulls.length) {
           const labels = new Map(DENOMS.map(({ id, label }) => [id, label]));
-          lines.push(`Pull: ${deposit.pulls.map(({ id, pieces }) => `${labels.get(id)} ×${pieces}`).join(', ')}`);
+          lines.push(`Pull: ${deposit.pulls.map(pull => {
+            const detail = pullDetail(pull);
+            return `${labels.get(pull.id)} ×${pull.pieces}${detail ? ` (${detail})` : ''}`;
+          }).join(', ')}`);
         }
         const remainder = remainderMessage(deposit);
         if (remainder) lines.push(remainder);

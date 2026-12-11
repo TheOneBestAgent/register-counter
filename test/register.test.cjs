@@ -139,6 +139,28 @@ test('leave in drawer follows the achievable pull, not the target deposit', () =
   assert.equal(ui.get('leave').textContent, '$0.25');
   assert.equal(ui.get('deposit').textContent, '$0.50 of $0.55 target');
 });
+test('pull rows show whole rolls, loose pieces and when a roll must be opened', async () => {
+  const ui = app();
+  // 2 rolls (80) + 5 loose = 85 pieces = $21.25; a $10.00 float pulls $11.25
+  // as 45 pieces: one whole roll and five loose pieces.
+  ui.enter('c25-rolls', '2'); ui.enter('c25-count', '5'); ui.enter('float', '10');
+  const pulls = ui.get('pulls').tBodies[0].children;
+  const row = pulls.find(candidate => candidate.children[0].textContent === '25¢');
+  assert.ok(row);
+  const pull = row.children[2].textContent;
+  assert.match(pull, /^45/);
+  assert.match(pull, /1 roll/);
+  assert.match(pull, /5 loose/);
+  assert.match(pull, /open(?:s|ing)? a roll/i);
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Pull: 25¢ ×45 \(1 roll \+ 5 loose, opens a roll\)/);
+  // A bill has no roll: its pull is loose-only and never claims a split.
+  const bills = app(); bills.enter('b20-count', '3'); bills.enter('float', '20');
+  const billRow = bills.get('pulls').tBodies[0].children.find(candidate => candidate.children[0].textContent === '$20');
+  assert.ok(billRow);
+  assert.doesNotMatch(billRow.children[2].textContent, /roll|loose/i);
+});
 for (const denom of M.DENOMS.filter(d => d.roll)) {
   test(`${denom.label} rolls, counts and fixed amounts sync`, () => {
     const count = M.emptyCount(); const row = count.rows[denom.id];
@@ -222,7 +244,7 @@ test('summary text is built from data with an exact stable string', async () => 
     '25¢: 3 → $0.75',
     'Total: $0.75',
     'Float: $0.20 · Leave: $0.25 · Deposit: $0.50 of $0.55 target',
-    'Pull: 25¢ ×2',
+    'Pull: 25¢ ×2 (2 loose, opens a roll)',
     'Pulls total $0.50; $0.05 short of the exact deposit, so adjust by hand.',
     'Expected: $0.75 · Balanced vs $0.75 expected'
   ].join('\n'));
@@ -658,6 +680,17 @@ function checkPull(p, rows) {
     const denom = M.DENOMS.find(d => d.id === pull.id);
     assert.ok(pull.pieces > 0n && pull.pieces <= rows[pull.id].pieces);
     assert.equal(pull.cents, pull.pieces * denom.cents); sum += pull.cents;
+    // A pull is whole rolls plus loose pieces. The loose figure is drawn from
+    // what this row counted, so it can never invent inventory.
+    const roll = denom.roll ?? 1n;
+    assert.equal(pull.pieces, pull.rolls * roll + pull.loose);
+    assert.ok(pull.loose <= rows[pull.id].pieces);
+    if (denom.roll) {
+      assert.ok(pull.loose < denom.roll);
+    } else {
+      assert.equal(pull.rolls, 0n);
+      assert.equal(pull.loose, pull.pieces);
+    }
   }
   assert.equal(sum, p.pulledCents); assert.equal(sum + p.remainderCents, p.depositCents);
 }
