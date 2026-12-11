@@ -29,10 +29,16 @@ function app(storage = new Map(), options = {}) {
   class Element {
     constructor(tag = 'div') {
       this.tagName = tag; this.children = []; this.value = ''; this.hidden = false;
-      this.dataset = {}; this.attributes = {}; this.listeners = {}; this.textContent = '';
+      this.dataset = {}; this.attributes = {}; this.listeners = {}; this._text = '';
+      this.textAssignments = 0;
       const classes = new Set();
       this.classList = { add: x => classes.add(x), remove: x => classes.delete(x),
         toggle: (x, yes) => yes ? classes.add(x) : classes.delete(x) };
+    }
+    get textContent() { return this._text; }
+    set textContent(value) {
+      this.textAssignments += 1;
+      this._text = String(value);
     }
     set id(value) { this._id = value; elements.set(value, this); }
     get id() { return this._id; }
@@ -1210,6 +1216,51 @@ test('the plus control also appends to rolls and never fires on the Amount field
   assert.equal(ui.get('b1-amount').value, '1.00');
   assert.equal(ui.document.activeElement, ui.get('b1-amount'));
   assert.equal(ui.get('total').textContent, '$1.00');
+});
+
+test('thinking out loud stays quiet until a blur, a discrete action or an explicit request', () => {
+  const ui = app();
+  const region = ui.get('announce');
+  ui.get('b20-count').focus();
+  ui.enter('b20-count', '2');
+  assert.equal(region.textContent, '');
+  assert.equal(region.textAssignments, 0);
+  ui.get('b20-count').blur();
+  assert.match(region.textContent, /^Total \$40\.00\./);
+  const afterBlur = region.textAssignments;
+  // The same blur twice must not re-announce an unchanged summary.
+  ui.get('b20-count').focus();
+  ui.get('b20-count').blur();
+  assert.equal(region.textAssignments, afterBlur);
+  // A stepper tap is discrete: it announces the new total once.
+  ui.step('b20-count');
+  assert.equal(ui.get('total').textContent, '$60.00');
+  assert.match(region.textContent, /^Total \$60\.00\./);
+  const afterStep = region.textAssignments;
+  ui.step('b20-count');
+  assert.equal(ui.get('total').textContent, '$80.00');
+  assert.equal(region.textAssignments, afterStep + 1);
+  // The cashier can ask for the total on demand.
+  region.textAssignments = 0;
+  ui.get('announce-total').fire('click');
+  assert.match(region.textContent, /^Total \$80\.00\./);
+  assert.ok(region.textAssignments > 0);
+});
+test('announcements never write storage and a discrete confirm changes nothing else', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('c1-count', '600');
+  const set = storage.set.bind(storage);
+  let writes = 0;
+  storage.set = (key, value) => { writes += 1; return set(key, value); };
+  ui.get('c1-count').blur();
+  ui.get('announce-total').fire('click');
+  // Blur and the explicit total are announcements only.
+  assert.equal(writes, 0);
+  // A confirm is a count action, so its update saves once; the announcement
+  // after it does not add a second write.
+  ui.get('errors').fire('click', { target: ui.get('flag-c1').children.find(child => child.tagName === 'button') });
+  assert.equal(writes, 1);
+  assert.equal(ui.get('banner-flagged').hidden, true);
 });
 
 test('stepper buttons name the current denomination and field', () => {
