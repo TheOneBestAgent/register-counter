@@ -1183,3 +1183,89 @@ test('stepper buttons name the current denomination and field', () => {
   ui.enter('b20-count', '1');
   assert.equal(ui.get('stepper-plus-5').attributes['aria-label'], 'add 5 to the $20 loose count');
 });
+
+function settingsStorage(defaultFloat) {
+  return new Map([['register-counter:settings', JSON.stringify({ v: 1, defaultFloat })]]);
+}
+test('a fresh install with a custom default float seeds that float', () => {
+  const ui = app(settingsStorage('250.00'));
+  assert.equal(ui.get('float').value, '250.00');
+  assert.equal(ui.get('default-float').value, '250.00');
+  assert.equal(ui.get('total').textContent, '$0.00');
+});
+test('changing the saved default leaves the live float, count and snapshot alone', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '1');
+  assert.equal(ui.get('float').value, '300.00');
+  ui.get('toast').hidden = true;
+  ui.enter('default-float', '250');
+  assert.equal(ui.get('float').value, '300.00');
+  assert.equal(ui.get('total').textContent, '$20.00');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  const snapshot = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(snapshot.floatText, '300.00');
+  assert.equal(snapshot.count.rows.b20.count, '1');
+});
+test('absent, cleared or malformed settings fall back to DEFAULT_FLOAT', () => {
+  const fallbacks = [
+    undefined,
+    'not json',
+    JSON.stringify({ v: 2, defaultFloat: '250' }),
+    JSON.stringify({ v: 1, defaultFloat: 'nope' }),
+    JSON.stringify({ v: 1, defaultFloat: '' }),
+    JSON.stringify({ v: 1 })
+  ];
+  for (const raw of fallbacks) {
+    const storage = new Map();
+    if (raw !== undefined) storage.set('register-counter:settings', raw);
+    const ui = app(storage);
+    assert.equal(ui.get('float').value, M.DEFAULT_FLOAT);
+    assert.equal(ui.get('default-float').value, M.DEFAULT_FLOAT);
+  }
+});
+test('New count seeds the fresh shift from the configured default', () => {
+  const ui = app(settingsStorage('125.50'));
+  ui.enter('b20-count', '1');
+  assert.equal(ui.get('float').value, '125.50');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(ui.get('float').value, '125.50');
+});
+test('Undo after New count restores the previous float and count', () => {
+  const ui = app(); ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(ui.get('float').value, '300.00');
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  const saved = JSON.parse(ui.storage.get('register-counter:state'));
+  assert.equal(saved.floatText, '50');
+  assert.equal(saved.count.rows.b20.count, '2');
+});
+test('a malformed default field keeps the previous stored default and storage intact', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('default-float', '250');
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  ui.enter('default-float', 'not money');
+  assert.equal(ui.get('default-float').value, 'not money');
+  assert.equal(ui.get('default-float-error').hidden, false);
+  assert.match(ui.get('default-float-error').textContent, /must be zero or more/);
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  assert.equal(ui.get('float').value, '300.00');
+  ui.enter('b1-count', '1'); ui.get('new-count').fire('click');
+  assert.equal(ui.get('float').value, '250');
+  ui.enter('default-float', '0');
+  assert.equal(ui.get('default-float-error').hidden, true);
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '0');
+});
+test('a saved default is never applied to a normal snapshot load', () => {
+  const storage = new Map(); const first = app(storage);
+  first.enter('b20-count', '1'); first.enter('float', '50');
+  storage.set('register-counter:settings', JSON.stringify({ v: 1, defaultFloat: '250.00' }));
+  const reloaded = app(storage);
+  assert.equal(reloaded.get('float').value, '50');
+  assert.equal(reloaded.get('default-float').value, '250.00');
+  assert.equal(reloaded.get('total').textContent, '$20.00');
+});
