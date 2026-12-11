@@ -48,7 +48,14 @@ function app(storage = new Map(), options = {}) {
     addEventListener(type, handler) { (this.listeners[type] ??= []).push(handler); }
     fire(type, extra = {}) {
       const event = { currentTarget: this, target: this, preventDefault() {}, ...extra };
-      for (const handler of this.listeners[type] ?? []) handler(event);
+      // Real clicks bubble. Walk the parent chain so delegated listeners see
+      // the same event after the target's own handler runs.
+      let node = this;
+      while (node) {
+        event.currentTarget = node;
+        for (const handler of node.listeners[type] ?? []) handler(event);
+        node = node.parent;
+      }
     }
     focus() {
       const previous = document.activeElement;
@@ -66,6 +73,10 @@ function app(storage = new Map(), options = {}) {
     const element = new Element(); element.id = match[1];
   }
   elements.get('pulls').tBodies = [new Element('tbody')];
+  for (const id of ['stepper-minus', 'stepper-plus-1', 'stepper-plus-5', 'stepper-plus-10', 'stepper-add', 'stepper-next']) {
+    elements.get(id).tagName = 'button';
+    elements.get(id).parent = elements.get('stepper');
+  }
   document.body = new Element('body');
   document.getElementById = id => elements.get(id);
   document.createElement = tag => new Element(tag);
@@ -1386,4 +1397,18 @@ test('Restore brings back a history entry count, float and POS mode with Undo pr
   assert.equal(ui.get('total').textContent, '$5.00');
   assert.equal(ui.get('float').value, '10');
   assert.equal(ui.get('expected-plus-float').checked, false);
+});
+
+test('one plus click bubbles but never runs the stepper step handler', () => {
+  const ui = app();
+  ui.enter('c25-count', '40+40');
+  const input = ui.get('c25-count');
+  input.selectionStart = 2; input.selectionEnd = 3;
+  // A real click runs the plus handler and then the delegated stepper handler
+  // on the same bubbling event.
+  ui.get('stepper-add').fire('click');
+  assert.equal(input.value, '40+40');
+  assert.equal(ui.get('total').textContent, '$20.00');
+  assert.equal(ui.document.activeElement, input);
+  assert.equal(ui.get('c25-count').attributes['aria-invalid'], undefined);
 });

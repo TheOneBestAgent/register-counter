@@ -1376,6 +1376,9 @@
         if (target) focusAndSelect(target);
         return;
       }
+      // The plus control shares this toolbar and has its own handler; only
+      // buttons carrying a numeric step may change the count here.
+      if (button.dataset.step === undefined) return;
       const { denom, fields } = rows[index];
       const state = count.rows[denom.id];
       const row = result.rows[denom.id];
