@@ -112,9 +112,10 @@
       <button type="button" id="keep-mine">Keep mine</button>
     </div>
     <div class="panel warning" id="storage-damaged" role="alert" hidden>
-      <p id="storage-damaged-message">The saved count could not be read. The counter was reset to a clean count.</p>
+      <p id="storage-damaged-message">The saved count could not be read.</p>
       <p id="storage-damaged-copy"></p>
       <button type="button" id="copy-damaged">Copy damaged text</button>
+      <button type="button" id="continue-damaged" hidden>I copied it — continue</button>
     </div>
     <p class="hint" id="storage-notice" hidden>Autosave is unavailable in this browser. Don't close this tab until you're done.</p>
     <p class="hint" id="instructions">Type a count or an amount on any row. Rolls add to the row. If you typed an amount, it stays fixed when you change rolls, and the loose count adjusts. You can type sums like 40+40+12 in any count. Enter moves down the column. Left and right arrows step through rolls, then loose coins, then on to the next denomination.</p>
@@ -582,6 +583,9 @@
     let applying = false;
     let damagedText = null;
     let damagedBackedUp = true;
+    let damagedPendingRaw = null;
+    let damagedAcceptedRaw = null;
+    let damagedResetApplied = false;
     let lastWritten = null;
 
     // Count, float and POS mode are one atomic localStorage write. Old keys are
@@ -606,20 +610,32 @@
     }
 
     function updateDamagedBanner() {
-      byId('storage-damaged-message').textContent = 'The saved count could not be read. The counter was reset to a clean count.';
+      const reset = damagedResetApplied ? ' The counter was reset to a clean count.' : '';
+      byId('storage-damaged-message').textContent = `The saved count could not be read.${reset}`;
       byId('storage-damaged-copy').textContent = damagedBackedUp
         ? 'A durable copy of the damaged data was kept in this browser.'
         : 'No durable copy was made. Keep this tab open and copy the damaged text before closing it.';
+      byId('continue-damaged').hidden = damagedPendingRaw === null;
       byId('storage-damaged').hidden = false;
     }
 
+    function applyDamagedReset() {
+      if (damagedText === null) return;
+      damagedResetApplied = true;
+      updateDamagedBanner();
+    }
+
     function recoverDamaged(raw) {
+      if (damagedAcceptedRaw === raw) return;
+      if (damagedText !== raw) damagedResetApplied = false;
       damagedText = raw;
       try {
         backupDamaged(raw);
         damagedBackedUp = true;
+        damagedPendingRaw = null;
       } catch {
         damagedBackedUp = false;
+        damagedPendingRaw = raw;
       }
       updateDamagedBanner();
     }
@@ -639,25 +655,32 @@
           // Preserve the raw record before starting from a clean count. A later
           // save may replace the main key, but this recovery copy stays put.
           recoverDamaged(raw);
-          return { revision: 0, count: emptyCount(), floatText: '300.00', expectedPlusFloat: false };
+          return {
+            snapshot: { revision: 0, count: emptyCount(), floatText: '300.00', expectedPlusFloat: false },
+            raw, damaged: true
+          };
         }
-        return { ...saved, count: normalizeCount(saved.count) };
+        return { snapshot: { ...saved, count: normalizeCount(saved.count) }, raw, damaged: false };
       }
       let legacyCount;
       try { legacyCount = JSON.parse(localStorage.getItem(countKey)); } catch { /* Empty legacy count. */ }
-      return { revision: 0, count: normalizeCount(legacyCount),
-        floatText: localStorage.getItem(floatKey) ?? '300.00',
-        expectedPlusFloat: localStorage.getItem(plusFloatKey) === 'true' };
+      return {
+        snapshot: { revision: 0, count: normalizeCount(legacyCount),
+          floatText: localStorage.getItem(floatKey) ?? '300.00',
+          expectedPlusFloat: localStorage.getItem(plusFloatKey) === 'true' },
+        raw: null, damaged: false
+      };
     }
 
-    function assignSnapshot(saved) {
+    function assignSnapshot(read) {
+      const saved = read.snapshot;
       count = saved.count;
       floatText = saved.floatText;
       expectedPlusFloat = saved.expectedPlusFloat;
       loadedRevision = saved.revision;
       // Remember the exact stored text this tab now trusts, so a same-revision
       // foreign write can be told apart from our own snapshot.
-      lastWritten = saved.revision >= 1 ? localStorage.getItem(stateKey) : null;
+      lastWritten = saved.revision >= 1 ? read.raw : null;
       dirty = false;
       byId('storage-conflict').hidden = true;
     }
@@ -697,18 +720,23 @@
       return { saved: false, history: appendHistory(history, entry) };
     }
 
-    try { assignSnapshot(readSnapshot()); } catch {
+    try {
+      const read = readSnapshot();
+      assignSnapshot(read);
+      if (read.damaged) applyDamagedReset();
+    } catch {
       byId('storage-notice').hidden = false;
     }
     history = readHistory();
 
-    function loadSnapshot(saved) {
+    function loadSnapshot(read) {
       applying = true;
       try {
         // Blur may collapse a sum; suppress its save while replacing the state.
         dismissUndo();
         if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
-        assignSnapshot(saved);
+        assignSnapshot(read);
+        if (read.damaged) applyDamagedReset();
         floatInput.value = floatText;
         render();
       } finally { applying = false; }
@@ -716,19 +744,35 @@
 
     function writeSnapshot(force) {
       try {
-        const saved = readSnapshot();
-        if (damagedText !== null && !damagedBackedUp) {
-          // Never replace what may be the only copy until a durable backup exists.
-          try {
-            backupDamaged(damagedText);
-            damagedBackedUp = true;
-            updateDamagedBanner();
-          } catch {
-            byId('storage-notice').hidden = false;
-            return;
+        const read = readSnapshot();
+        const saved = read.snapshot;
+        const raw = read.raw;
+        if (damagedPendingRaw !== null) {
+          if (raw === damagedPendingRaw) {
+            // This write would replace the record whose backup failed.
+            try {
+              backupDamaged(damagedPendingRaw);
+              damagedBackedUp = true;
+              damagedPendingRaw = null;
+              updateDamagedBanner();
+            } catch {
+              byId('storage-notice').hidden = false;
+              return;
+            }
+          } else {
+            // The stored record already changed, so this write cannot replace
+            // the damaged text; try once more but do not block on the failure.
+            try {
+              backupDamaged(damagedPendingRaw);
+              damagedBackedUp = true;
+              damagedPendingRaw = null;
+              updateDamagedBanner();
+            } catch { /* Keep the in-memory copy and allow the save. */ }
           }
         }
-        if (!force && saved.revision !== loadedRevision) {
+        const hasBaseline = loadedRevision >= 1 && lastWritten !== null;
+        const conflict = saved.revision !== loadedRevision || (hasBaseline && raw !== lastWritten);
+        if (!force && conflict) {
           byId('storage-conflict').hidden = false;
           return;
         }
@@ -779,16 +823,28 @@
       }
       try {
         if (event.storageArea && event.storageArea !== localStorage) return;
-        // Read current storage rather than a potentially delayed event payload.
-        const saved = readSnapshot();
-        const raw = localStorage.getItem(stateKey);
+        // Current storage supplies what Load theirs adopts; the event payload
+        // is extra evidence for a same-revision write delivered late.
+        const read = readSnapshot();
+        const saved = read.snapshot;
+        const raw = read.raw;
+        const hasBaseline = loadedRevision >= 1 && lastWritten !== null;
         const action = revisionAction(loadedRevision, saved.revision, dirty);
-        const sameRevisionCollision = saved.revision >= 1 &&
+        const currentSameRevision = hasBaseline &&
           saved.revision === loadedRevision && raw !== lastWritten;
-        if (action === 'conflict' || sameRevisionCollision) {
-          if (sameRevisionCollision) dirty = true;
+        let eventSameRevision = false;
+        if (hasBaseline && typeof event.newValue === 'string' &&
+            (event.key === stateKey || event.key === null)) {
+          try {
+            const incoming = JSON.parse(event.newValue);
+            eventSameRevision = incoming?.v === 1 && incoming.revision === loadedRevision &&
+              event.newValue !== lastWritten;
+          } catch { /* Not a saved snapshot. */ }
+        }
+        if (action === 'conflict' || currentSameRevision || eventSameRevision) {
+          if (currentSameRevision || eventSameRevision) dirty = true;
           byId('storage-conflict').hidden = false;
-        } else if (action === 'sync') loadSnapshot(saved);
+        } else if (action === 'sync') loadSnapshot(read);
       } catch { byId('storage-notice').hidden = false; }
     });
     byId('load-theirs').addEventListener('click', () => {
@@ -798,6 +854,13 @@
       } catch { byId('storage-notice').hidden = false; }
     });
     byId('keep-mine').addEventListener('click', () => { save(true); render(); });
+    byId('continue-damaged').addEventListener('click', () => {
+      // The operator explicitly accepts replacing the damaged record after
+      // exporting it; this is the only way past a blocked backup.
+      damagedAcceptedRaw = damagedText;
+      damagedPendingRaw = null;
+      byId('storage-damaged').hidden = true;
+    });
     byId('copy-damaged').addEventListener('click', async () => {
       if (damagedText === null) return;
       const button = byId('copy-damaged');

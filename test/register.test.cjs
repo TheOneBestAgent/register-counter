@@ -15,6 +15,9 @@ function counted(entries) {
   for (const [id, value] of Object.entries(entries)) count.rows[id].count = String(value);
   return count;
 }
+function snapshotRaw(revision, entries) {
+  return JSON.stringify({ v: 1, revision, count: counted(entries), floatText: '300.00', expectedPlusFloat: false });
+}
 function plan(entries, float) { return M.compute(counted(entries), float).deposit; }
 function pulls(plan) { return Object.fromEntries(plan.pulls.map(p => [p.id, p.pieces])); }
 
@@ -288,6 +291,59 @@ test('isWellFormedCount accepts only fully formed counts', () => {
   for (const value of [badField, badAnchor, badRow, extraRow, missingRow, badExpected, badConfirmed, { v: 1, rows: 'garbage' }]) {
     assert.equal(M.isWellFormedCount(value), false);
   }
+});
+test('a failed damaged backup does not block saving after a valid foreign snapshot is loaded', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const storage = new Map([['register-counter:state', damaged]]);
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === damageKey) throw new Error('quota');
+    return set(key, value);
+  };
+  const ui = app(storage);
+  assert.match(ui.get('storage-damaged-copy').textContent, /No durable copy/i);
+  storage.set('register-counter:state', snapshotRaw(1, { b20: 1 }));
+  ui.storageEvent();
+  assert.equal(ui.get('total').textContent, '$20.00');
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('total').textContent, '$21.00');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.count.rows.b20.count, '1');
+  assert.equal(saved.count.rows.b1.count, '1');
+});
+test('a still-unbackupable damaged record stays intact and the page stays usable', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const storage = new Map([['register-counter:state', damaged]]);
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === damageKey) throw new Error('quota');
+    return set(key, value);
+  };
+  const ui = app(storage);
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.match(ui.get('storage-damaged-copy').textContent, /No durable copy/i);
+  assert.equal(ui.get('continue-damaged').hidden, false);
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('total').textContent, '$1.00');
+  assert.equal(storage.get('register-counter:state'), damaged);
+  assert.equal(ui.get('storage-notice').hidden, false);
+  // After exporting the copy, the explicit choice lets the record be replaced.
+  ui.get('continue-damaged').fire('click');
+  ui.enter('b5-count', '1');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.b1.count, '1');
+  assert.equal(saved.count.rows.b5.count, '1');
+  assert.equal(ui.get('total').textContent, '$6.00');
+});
+test('detecting a damaged record does not claim the view was reset', () => {
+  const storage = new Map(); const ui = app(storage);
+  storage.set('register-counter:state', '{"v":1,"revision":4,oops');
+  ui.enter('b1-count', '11');
+  assert.equal(ui.get('total').textContent, '$11.00');
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.match(ui.get('storage-damaged-message').textContent, /could not be read/);
+  assert.doesNotMatch(ui.get('storage-damaged-message').textContent, /reset/);
 });
 function failNextSet(storage, key) {
   const set = storage.set.bind(storage);
@@ -796,6 +852,34 @@ test('a competing write before the read-back leaves the save dirty and shows con
   assert.equal(saved.revision, 2);
   assert.equal(saved.count.rows.b20.count, '2');
   assert.equal(a.get('storage-conflict').hidden, true);
+});
+test('a same-revision foreign write blocks the next save before its delayed event arrives', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b10-count', '1');
+  // Another tab's revision-1 write with a different count lands without an event.
+  storage.set('register-counter:state', snapshotRaw(1, { b20: 1 }));
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(ui.get('total').textContent, '$11.00');
+  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b20.count, '1');
+  ui.get('keep-mine').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.count.rows.b10.count, '1');
+  assert.equal(saved.count.rows.b1.count, '1');
+  assert.equal(saved.count.rows.b20.count, '');
+  assert.equal(ui.get('storage-conflict').hidden, true);
+});
+test('a delayed same-revision event does not auto-sync a clean losing tab', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b1-count', '1');
+  const delayed = snapshotRaw(1, { b20: 1 });
+  storage.set('register-counter:state', snapshotRaw(2, { b20: 2 }));
+  ui.storageEvent({ key: 'register-counter:state', newValue: delayed });
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(ui.get('total').textContent, '$1.00');
+  ui.get('load-theirs').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
 });
 
 test('a save that has not landed warns before navigation, and a landed save clears the warning', () => {
