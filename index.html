@@ -72,6 +72,7 @@
   .stepper span { flex: 1 0 100%; font-size: 14px; font-weight: 600; }
   .stepper button { flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
   .stepper #stepper-next { flex: 1.4; background: #153b2d; color: white; border-color: #153b2d; }
+  .stepper #stepper-add { flex: .7; font-weight: 700; }
   body.stepping main { padding-bottom: 140px; }
   .toast { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
   .visually-hidden {
@@ -168,6 +169,7 @@
       <button type="button" data-step="1">+1</button>
       <button type="button" data-step="5">+5</button>
       <button type="button" data-step="10">+10</button>
+      <button type="button" id="stepper-add" aria-label="Add a plus for a sum">+</button>
       <button type="button" id="stepper-next">Next →</button>
     </div>
     <div id="announce" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
@@ -1166,6 +1168,16 @@
       focusAndSelect(target);
     }
 
+    function writeField(input, id, name) {
+      const row = count.rows[id];
+      // Loose typing cannot silently replace an invalid Amount entry.
+      // Keep Amount authoritative until it is corrected or cleared.
+      const preserveAmount = name === 'count' && row.anchor === 'amount' && !result.rows[id].ok;
+      row[name] = input.value;
+      if (name !== 'rolls' && !preserveAmount) row.anchor = name;
+      update();
+    }
+
     for (const [kind, title] of [['coin', 'Coins'], ['bill', 'Bills']]) {
       const hasRolls = kind === 'coin';
       const names = hasRolls ? ['rolls', 'count', 'amount'] : ['count', 'amount'];
@@ -1199,15 +1211,7 @@
           const labels = { count: hasRolls ? 'loose count' : 'count', rolls: `rolls, ${roll} coins per roll`, amount: 'amount in dollars' };
           input.setAttribute('aria-label', `${label} ${labels[name]}`);
 
-          input.addEventListener('input', () => {
-            const row = count.rows[id];
-            // Loose typing cannot silently replace an invalid Amount entry.
-            // Keep Amount authoritative until it is corrected or cleared.
-            const preserveAmount = name === 'count' && row.anchor === 'amount' && !result.rows[id].ok;
-            row[name] = input.value;
-            if (name !== 'rolls' && !preserveAmount) row.anchor = name;
-            update();
-          });
+          input.addEventListener('input', () => writeField(input, id, name));
           input.addEventListener('keydown', event => navigate(event, index, name));
           input.addEventListener('focus', () => showStepper(index, name));
           input.addEventListener('blur', () => {
@@ -1315,6 +1319,22 @@
       fields[name].value = state[name];
       update();
       if (document.activeElement !== fields[name]) fields[name].focus();
+    });
+
+    // Phone keypads have no plus key. Append one at the caret using the same
+    // field write as typing, so a sum like 40+40+12 is entered normally.
+    byId('stepper-add').addEventListener('click', () => {
+      if (!stepTarget) return;
+      const { index, name } = stepTarget;
+      if (name === 'amount') return;
+      const { denom, fields } = rows[index];
+      const input = fields[name];
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      input.value = input.value.slice(0, start) + '+' + input.value.slice(end);
+      writeField(input, denom.id, name);
+      if (document.activeElement !== input) input.focus();
+      input.setSelectionRange(start + 1, start + 1);
     });
 
     const firstCount = rows[0].fields.count;

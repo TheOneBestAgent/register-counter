@@ -58,6 +58,7 @@ function app(storage = new Map(), options = {}) {
     }
     blur() { document.activeElement = null; this.fire('blur'); }
     select() { this.selectionStart = 0; this.selectionEnd = this.value.length; }
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     closest(selector) { return this.tagName === 'button' && selector.startsWith('button') ? this : null; }
     contains(element) { return element === this || this.children.some(child => child.contains(element)); }
   }
@@ -1130,4 +1131,39 @@ test('a confirm button click still records the confirmation and moves focus', ()
   assert.equal(ui.document.activeElement, ui.get('c1-count'));
   const saved = JSON.parse(ui.storage.get('register-counter:state'));
   assert.equal(saved.count.confirmed.c1, '0:600');
+});
+
+test('the plus control appends at the caret, keeps focus, and stays unfinished', () => {
+  const ui = app();
+  ui.enter('c25-count', '40');
+  const input = ui.get('c25-count');
+  ui.get('stepper-add').fire('click');
+  assert.equal(input.value, '40+');
+  assert.equal(ui.document.activeElement, input);
+  assert.equal(input.selectionStart, 3);
+  assert.equal(input.selectionEnd, 3);
+  assert.match(ui.get('excluded').textContent, /1 unfinished row/);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  input.value = '40+40'; input.fire('input');
+  assert.equal(ui.get('total').textContent, '$20.00');
+  ui.enter('c25-count', '4040');
+  input.selectionStart = input.selectionEnd = 2;
+  ui.get('stepper-add').fire('click');
+  assert.equal(input.value, '40+40');
+  assert.equal(ui.document.activeElement, input);
+  assert.equal(input.selectionStart, 3);
+  assert.equal(ui.get('total').textContent, '$20.00');
+});
+test('the plus control also appends to rolls and never fires on the Amount field', () => {
+  const ui = app();
+  ui.enter('c5-rolls', '1');
+  ui.get('stepper-add').fire('click');
+  assert.equal(ui.get('c5-rolls').value, '1+');
+  assert.equal(ui.document.activeElement, ui.get('c5-rolls'));
+  ui.enter('b1-amount', '1.00');
+  assert.equal(ui.get('stepper').hidden, true);
+  ui.get('stepper-add').fire('click');
+  assert.equal(ui.get('b1-amount').value, '1.00');
+  assert.equal(ui.document.activeElement, ui.get('b1-amount'));
+  assert.equal(ui.get('total').textContent, '$1.00');
 });
