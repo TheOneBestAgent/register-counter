@@ -622,7 +622,7 @@
         try { stillDamaged = localStorage.getItem(stateKey) === damagedPendingRaw; } catch { /* Keep it available. */ }
       }
       byId('continue-damaged').hidden = !stillDamaged;
-      byId('dismiss-damaged').hidden = false;
+      byId('dismiss-damaged').hidden = stillDamaged;
       if (!damagedDismissed) byId('storage-damaged').hidden = false;
     }
 
@@ -753,11 +753,18 @@
       } finally { applying = false; }
     }
 
-    function writeSnapshot(force) {
+    function writeSnapshot(force, requiredRaw = null) {
       try {
         const read = readSnapshot();
         const saved = read.snapshot;
         const raw = read.raw;
+        if (requiredRaw !== null && raw !== requiredRaw) {
+          // A forced retry may bypass a revision change, never a record that is
+          // no longer the one the operator acknowledged.
+          byId('storage-conflict').hidden = false;
+          if (damagedText !== null) updateDamagedBanner();
+          return;
+        }
         if (damagedPendingRaw !== null) {
           if (raw === damagedPendingRaw) {
             // This write would replace the record whose backup failed.
@@ -809,9 +816,9 @@
       }
     }
 
-    function save(force = false) {
+    function save(force = false, requiredRaw = null) {
       dirty = true;
-      writeSnapshot(force);
+      writeSnapshot(force, requiredRaw);
     }
 
     addEventListener('beforeunload', event => {
@@ -877,7 +884,7 @@
       let stillDamaged = false;
       try { stillDamaged = localStorage.getItem(stateKey) === acknowledged; } catch { /* Do not retry blindly. */ }
       if (stillDamaged) {
-        save(true);
+        save(true, acknowledged);
         render();
       } else {
         updateDamagedBanner();

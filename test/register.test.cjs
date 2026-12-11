@@ -324,6 +324,7 @@ test('a still-unbackupable damaged record stays intact and the page stays usable
   assert.equal(ui.get('storage-damaged').hidden, false);
   assert.match(ui.get('storage-damaged-copy').textContent, /No durable copy/i);
   assert.equal(ui.get('continue-damaged').hidden, false);
+  assert.equal(ui.get('dismiss-damaged').hidden, true);
   ui.enter('b1-count', '1');
   assert.equal(ui.get('total').textContent, '$1.00');
   assert.equal(storage.get('register-counter:state'), damaged);
@@ -343,8 +344,46 @@ test('a still-unbackupable damaged record stays intact and the page stays usable
   assert.equal(ui.get('storage-damaged').hidden, false);
   assert.equal(ui.get('copy-damaged').hidden, false);
   assert.equal(ui.get('continue-damaged').hidden, true);
+  assert.equal(ui.get('dismiss-damaged').hidden, false);
   ui.get('dismiss-damaged').fire('click');
   assert.equal(ui.get('storage-damaged').hidden, true);
+});
+test('continue refuses to overwrite a foreign repair that lands before its write', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const foreign = snapshotRaw(4, { b20: 2 });
+  const storage = new Map([['register-counter:state', damaged]]);
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === damageKey) throw new Error('quota');
+    return set(key, value);
+  };
+  const ui = app(storage);
+  ui.enter('b1-count', '1');
+  const get = storage.get.bind(storage);
+  let reads = 0;
+  let armed = true;
+  storage.get = key => {
+    const value = get(key);
+    if (key === 'register-counter:state' && armed) {
+      reads++;
+      // The first read is the handler's check; the foreign repair lands before
+      // the write preflight reads again.
+      if (reads === 2) {
+        set(key, foreign);
+        return get(key);
+      }
+    }
+    return value;
+  };
+  ui.get('continue-damaged').fire('click');
+  storage.get = get;
+  assert.equal(storage.get('register-counter:state'), foreign);
+  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b20.count, '2');
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(ui.get('total').textContent, '$1.00');
+  // A recovery action is still visible after the blocked retry.
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.equal(ui.get('copy-damaged').hidden, false);
 });
 test('detecting a damaged record does not claim the view was reset', () => {
   const storage = new Map(); const ui = app(storage);
