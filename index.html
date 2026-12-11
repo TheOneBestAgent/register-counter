@@ -713,7 +713,9 @@
       if (copies.some(entry => entry.raw === raw)) return;
       copies.push({ at: new Date().toISOString(), raw });
       localStorage.setItem(damagedKey, JSON.stringify(copies.slice(-DAMAGED_LIMIT)));
-      renderHistory();
+      // The copy is already durable; a rendering problem must not make the
+      // backup look failed and block a later save.
+      try { renderHistory(); } catch { /* Keep the stored copy. */ }
     }
 
     function updateDamagedBanner() {
