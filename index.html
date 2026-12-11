@@ -669,6 +669,7 @@
   globalThis.RegisterUI = {};
 
   (function (UI) {
+    if (!supportsBigInt || !globalThis.RegisterModel) return;
     const { DENOMS, DEFAULT_FLOAT, compute, formatCents } = RegisterModel;
     const byId = id => document.getElementById(id);
     const integer = new Intl.NumberFormat('en-US');

@@ -11,7 +11,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium, webkit } = require('playwright-core');
 
-const pageHtml = fs.readFileSync(path.join(__dirname, '../../index.html'));
+const pageHtml = fs.readFileSync(path.join(__dirname, '../../index.html')).toString();
 let server;
 let origin;
 
@@ -162,6 +162,22 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
         await page.locator('#b20-count').fill('1');
         assert.equal(await page.textContent('#total'), '$20.00');
         assert.equal(await page.isVisible('#unsupported'), false);
+      } finally { await context.close(); }
+    });
+
+    test('a model that fails to initialize leaves only the fallback, without an exception', async () => {
+      const context = await track.browser.newContext({ viewport: { width: 390, height: 844 } });
+      const page = await context.newPage();
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        // Remove the model block before the page runs, as if it had failed to
+        // initialise in a browser. The UI blocks must not dereference it.
+        const withoutModel = pageHtml.replace(/<script id="model">[\s\S]*?<\/script>/, '');
+        await page.setContent(withoutModel, { waitUntil: 'load' });
+        assert.equal(await page.isVisible('#unsupported'), true);
+        assert.equal(await page.isVisible('#counter'), false);
+        assert.deepEqual(errors, []);
       } finally { await context.close(); }
     });
 
