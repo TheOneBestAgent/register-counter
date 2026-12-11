@@ -113,7 +113,7 @@
       <p id="banner-over-short" hidden></p>
     </section>
     <div class="panel warning" id="storage-conflict" role="alert" hidden>
-      <p>Counts changed in another tab</p>
+      <p id="storage-conflict-message">Counts changed in another tab</p>
       <button type="button" id="load-theirs">Load theirs</button>
       <button type="button" id="keep-mine">Keep mine</button>
     </div>
@@ -637,7 +637,9 @@
     let pendingRestore = null;
     let pendingVerification = false;
     let pendingAttemptRaw = null;
+    let pendingAttemptLabel = null;
     let verificationConflict = null;
+    let saveLabel = null;
     // Read the saved default once. It seeds only a no-snapshot load, never a
     // normal load and never the live float while a shift is open.
     let settings = readSettings();
@@ -948,6 +950,7 @@
         if (unreadable) {
           byId('storage-notice').hidden = false;
           pendingAttemptRaw = written;
+          pendingAttemptLabel = saveLabel || 'This tab\'s count';
           setPendingVerification(true);
           return 'unverified';
         }
@@ -1035,12 +1038,7 @@
       if (verificationConflict) {
         const stored = verificationConflict;
         try {
-          loadSnapshot(stored);
-          setPendingVerification(false);
-          byId('storage-conflict').hidden = true;
-          byId('storage-notice').hidden = true;
-          render();
-          showText('shift-status', '');
+          reconcilePending(stored);
         } catch {
           verificationConflict = stored;
           byId('storage-notice').hidden = false;
@@ -1057,11 +1055,11 @@
         dirty = true;
         const outcome = writeSnapshot(true);
         if (outcome === 'saved') {
-          verificationConflict = null;
-          setPendingVerification(false);
-          byId('storage-conflict').hidden = true;
-          render();
-          showText('shift-status', '');
+          try {
+            reconcilePending(readSnapshot());
+          } catch {
+            showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
+          }
         } else if (outcome === 'unverified') {
           showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
         } else {
@@ -1083,14 +1081,35 @@
       render();
       showText('shift-status', '');
     }
+    function candidateLine(label, snapshot) {
+      const totalCents = compute(snapshot.count, snapshot.floatText,
+        { expectedPlusFloat: snapshot.expectedPlusFloat }).totalCents;
+      const parsed = snapshot.floatText.trim() ? parseAmount(snapshot.floatText) : null;
+      const floatLabel = parsed && !parsed.error ? formatCents(parsed.cents) : 'no float';
+      return `${label}: ${formatCents(totalCents)} total, ${floatLabel} float`;
+    }
+    function resetConflictBanner() {
+      byId('storage-conflict-message').textContent = 'Counts changed in another tab';
+      byId('keep-mine').textContent = 'Keep mine';
+      byId('load-theirs').textContent = 'Load theirs';
+    }
     function showVerificationConflict(read) {
       verificationConflict = read;
       byId('storage-conflict').hidden = false;
       setPendingVerification(true);
+      const attemptLabel = pendingAttemptLabel || 'This tab\'s count';
+      let attempted = null;
+      try { attempted = pendingAttemptRaw ? JSON.parse(pendingAttemptRaw) : null; } catch { /* Use stored only. */ }
+      const lines = [];
+      if (attempted) lines.push(candidateLine(attemptLabel, attempted));
+      lines.push(candidateLine('Stored count', read.snapshot));
+      byId('storage-conflict-message').textContent = `Choose which count to keep. ${lines.join('. ')}.`;
+      byId('keep-mine').textContent = `Keep ${attemptLabel.toLowerCase()}`;
+      byId('load-theirs').textContent = 'Keep stored count';
       byId('keep-mine').disabled = false;
       byId('load-theirs').disabled = false;
       byId('verification-pending-message').textContent =
-        'This tab could not verify its last save, and storage holds a different count. Choose Load theirs or Keep mine to reconcile.';
+        'This tab could not verify its last save, and storage holds a different count. Choose which count to keep to reconcile.';
     }
     byId('verification-retry').addEventListener('click', () => {
       if (!pendingVerification) return;
@@ -1161,7 +1180,9 @@
       byId('verification-pending').hidden = !pending;
       if (!pending) {
         pendingAttemptRaw = null;
+        pendingAttemptLabel = null;
         verificationConflict = null;
+        resetConflictBanner();
       }
       if (pending) {
         byId('verification-pending-message').textContent =
@@ -1704,7 +1725,7 @@
       return { ...persistShift(shiftEntry(true)), identitySaved: true };
     }
 
-    function applyShift(next, message) {
+    function applyShift(next, message, label = null) {
       if (pendingVerification) return 'blocked';
       const previous = { count, floatText, expectedPlusFloat, clearId, clearShift };
       // End the current edit before syncing the shift back to its inputs.
@@ -1714,7 +1735,13 @@
       expectedPlusFloat = next.expectedPlusFloat;
       clearId = next.clearId === undefined ? clearId : next.clearId;
       if (clearId === null) clearShift = null;
-      const outcome = save();
+      let outcome;
+      saveLabel = label;
+      try {
+        outcome = save();
+      } finally {
+        saveLabel = null;
+      }
       if (outcome === 'rejected') {
         // Storage still holds the previous shift, so do not pretend it changed.
         count = previous.count;
@@ -1765,7 +1792,8 @@
       renderHistory();
       const cleared = applyShift(
         { count: emptyCount(), floatText: settings.defaultFloat, expectedPlusFloat, clearId: null },
-        'Count cleared. Undo available until the next New count. '
+        'Count cleared. Undo available until the next New count. ',
+        'Reset count'
       );
       if (cleared === 'rejected') {
         showText('shift-status', 'The shift was archived, but the count could not be reset. Your count is still here; keep this tab open and try again.');
@@ -1785,7 +1813,7 @@
 
     undoButton.addEventListener('click', () => {
       if (pendingVerification || !undoSnapshot) return;
-      const restored = applyShift({ ...undoSnapshot, clearId: null }, 'Count restored. ');
+      const restored = applyShift({ ...undoSnapshot, clearId: null }, 'Count restored. ', 'Undo count');
       if (restored === 'unverified') {
         showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
         return;
@@ -1896,7 +1924,7 @@
         clearId: null
       };
       const previous = { count, floatText, expectedPlusFloat };
-      const restored = applyShift(next, 'Shift restored. Undo available. ');
+      const restored = applyShift(next, 'Shift restored. Undo available. ', 'Restored count');
       if (restored === 'unverified') {
         showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
         return;
