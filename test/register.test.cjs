@@ -1330,3 +1330,60 @@ test('a retry after a reset failure reuses the archived entry instead of duplica
   assert.equal(saved.length, 1);
   assert.equal(saved[0].cleared, true);
 });
+
+test('history entries keep float and POS mode, defaulting older entries', () => {
+  const good = {
+    savedAt: new Date(1700000000000).toISOString(), count: counted({ b1: 2 }),
+    totalCents: '200', pulledCents: '100', depositCents: '100', summary: 'S'
+  };
+  const clean = M.normalizeHistory([
+    good,
+    { ...good, floatText: '12.50', expectedPlusFloat: true },
+    { ...good, floatText: 3 },
+    { ...good, expectedPlusFloat: 'yes' }
+  ]);
+  assert.equal(clean.length, 2);
+  assert.equal(clean[0].floatText, M.DEFAULT_FLOAT);
+  assert.equal(clean[0].expectedPlusFloat, false);
+  assert.equal(clean[1].floatText, '12.50');
+  assert.equal(clean[1].expectedPlusFloat, true);
+});
+test('history labels an incomplete total and names unfinished rows in its summary', async () => {
+  const ui = app();
+  ui.enter('c25-count', '20+'); ui.enter('b1-count', '2');
+  ui.get('new-count').fire('click');
+  const saved = JSON.parse(ui.storage.get('register-counter:history'));
+  assert.equal(saved.length, 1);
+  assert.match(saved[0].summary, /Unfinished — 25¢ count/);
+  const item = ui.get('history-list').children[0];
+  const text = item.children.map(child => child.textContent).join(' ');
+  assert.match(text, /Incomplete/i);
+  assert.match(text, /unfinished row/i);
+  const copy = item.children.find(child => child.tagName === 'button' && child.textContent === 'Copy summary');
+  copy.fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Unfinished — 25¢ count/);
+});
+test('Restore brings back a history entry count, float and POS mode with Undo protection', () => {
+  const ui = app();
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('expected-plus-float').checked = true; ui.get('expected-plus-float').fire('change');
+  ui.get('save-shift').fire('click');
+  const saved = JSON.parse(ui.storage.get('register-counter:history'));
+  assert.equal(saved[0].floatText, '50');
+  assert.equal(saved[0].expectedPlusFloat, true);
+  ui.get('new-count').fire('click');
+  ui.enter('b5-count', '1'); ui.enter('float', '10');
+  ui.get('expected-plus-float').checked = false; ui.get('expected-plus-float').fire('change');
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(ui.get('expected-plus-float').checked, true);
+  assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$5.00');
+  assert.equal(ui.get('float').value, '10');
+  assert.equal(ui.get('expected-plus-float').checked, false);
+});

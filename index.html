@@ -333,6 +333,11 @@
         if (totalCents === null) continue;
         if (entry.pulledCents !== null && pulledCents === null) continue;
         if (entry.depositCents !== null && depositCents === null) continue;
+        // Older entries predate these fields; restore them with the app default
+        // and POS mode off rather than dropping the shift.
+        const floatText = entry.floatText === undefined ? DEFAULT_FLOAT : entry.floatText;
+        const expectedPlusFloat = entry.expectedPlusFloat === undefined ? false : entry.expectedPlusFloat;
+        if (typeof floatText !== 'string' || typeof expectedPlusFloat !== 'boolean') continue;
         clean.push({
           savedAt: entry.savedAt,
           count: normalizeCount(entry.count),
@@ -340,6 +345,8 @@
           pulledCents: pulledCents === null ? null : entry.pulledCents,
           depositCents: depositCents === null ? null : entry.depositCents,
           summary: entry.summary,
+          floatText,
+          expectedPlusFloat,
           cleared: entry.cleared === true
         });
       }
@@ -1501,6 +1508,12 @@
       }
       const excluded = invalidIds.length || unfinishedIds.length ? ` (${exclusion(invalidIds.length, unfinishedIds.length).toLowerCase()})` : '';
       lines.push(`Total: ${formatCents(totalCents)}${excluded}`);
+      for (const id of unfinishedIds) {
+        const denom = DENOMS.find(candidate => candidate.id === id);
+        const field = result.rows[id].field === 'rolls' ? 'rolls' : 'count';
+        lines.push(`Unfinished — ${denom.label} ${field}: ${count.rows[id][field]}`);
+      }
+      for (const id of invalidIds) lines.push(`Invalid — ${result.rows[id].error.text}`);
       for (const { text } of flagged) lines.push(`Unconfirmed — ${text}`);
 
       const floatLabel = float.error ? 'Float: invalid' : `Float: ${formatCents(float.cents)}`;
@@ -1528,6 +1541,8 @@
       return {
         savedAt: new Date().toISOString(),
         count: normalizeCount(count),
+        floatText,
+        expectedPlusFloat,
         totalCents: String(result.totalCents),
         pulledCents: result.deposit ? String(result.deposit.pulledCents) : null,
         depositCents: result.deposit ? String(result.deposit.depositCents) : null,
@@ -1547,6 +1562,30 @@
       return `Deposit ${amountLabel(BigInt(entry.pulledCents), BigInt(entry.depositCents))}`;
     }
 
+    function historyIncomplete(entry) {
+      const archived = compute(entry.count, entry.floatText, { expectedPlusFloat: entry.expectedPlusFloat });
+      if (!archived.invalidIds.length && !archived.unfinishedIds.length) return '';
+      return exclusion(archived.invalidIds.length, archived.unfinishedIds.length)
+        .replace(/^Excludes /, 'Incomplete: ');
+    }
+
+    function restoreEntry(entry) {
+      const next = {
+        count: normalizeCount(entry.count),
+        floatText: entry.floatText,
+        expectedPlusFloat: entry.expectedPlusFloat
+      };
+      const previous = { count, floatText, expectedPlusFloat };
+      if (!applyShift(next, 'Shift restored. Undo available. ')) {
+        showText('shift-status', 'That shift could not be restored. Keep this tab open and try again.');
+        return;
+      }
+      if (undoSnapshot) dismissUndo();
+      undoSnapshot = previous;
+      toast.hidden = false;
+      showText('shift-status', '');
+    }
+
     function renderHistory() {
       const list = byId('history-list');
       list.replaceChildren();
@@ -1555,7 +1594,8 @@
         const when = document.createElement('strong');
         when.textContent = entry.cleared ? `Cleared · ${shiftTime(entry.savedAt)}` : shiftTime(entry.savedAt);
         const totals = document.createElement('p');
-        totals.textContent = `Total ${formatCents(BigInt(entry.totalCents))} · ${historyDeposit(entry)}`;
+        const incomplete = historyIncomplete(entry);
+        totals.textContent = `Total ${formatCents(BigInt(entry.totalCents))}${incomplete ? ` · ${incomplete}` : ''} · ${historyDeposit(entry)}`;
         const button = document.createElement('button');
         button.type = 'button';
         button.dataset.copyHistory = String(index);
@@ -1565,9 +1605,15 @@
           button.textContent = copied ? 'Copied' : 'Copy failed';
           setTimeout(() => { button.textContent = 'Copy summary'; }, 2000);
         });
+        const restore = document.createElement('button');
+        restore.type = 'button';
+        restore.dataset.restoreHistory = String(index);
+        restore.textContent = 'Restore';
+        restore.addEventListener('click', () => restoreEntry(entry));
         item.append(when);
         item.append(totals);
         item.append(button);
+        item.append(restore);
         list.append(item);
       }
       const toggle = byId('toggle-history');
