@@ -1875,3 +1875,29 @@ test('a foreign storage event during pending offers the same choice', () => {
   assert.equal(ui.get('storage-conflict').hidden, false);
   assert.equal(storage.get('register-counter:state'), foreign);
 });
+
+test('Copy is unavailable while a reset is pending and matches after reconciliation', async () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  const restoreStorage = blockStateReadBack(storage, true);
+  ui.get('new-count').fire('click');
+  restoreStorage();
+  assert.equal(ui.get('verification-pending').hidden, false);
+  assert.equal(ui.get('copy').disabled, true);
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.copied.length, 0);
+  ui.get('verification-retry').fire('click');
+  assert.equal(ui.get('verification-pending').hidden, true);
+  assert.equal(ui.get('copy').disabled, false);
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Total: \$0\.00/);
+});
+test('a summary with an unfinished row keeps its text', async () => {
+  const ui = app();
+  ui.enter('c25-count', '20+'); ui.enter('b1-count', '2');
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Unfinished — 25¢ count: 20\+/);
+});

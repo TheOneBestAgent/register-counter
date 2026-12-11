@@ -1172,11 +1172,14 @@
         floatInput, expectedInput, defaultFloatInput, plusFloatInput
       ];
       for (const input of inputs) input.disabled = pending;
-      for (const id of ['new-count', 'save-shift', 'undo', 'keep-mine',
+      for (const id of ['new-count', 'save-shift', 'undo', 'keep-mine', 'copy',
         'stepper-minus', 'stepper-plus-1', 'stepper-plus-5', 'stepper-plus-10', 'stepper-add', 'stepper-next']) {
         byId(id).disabled = pending;
       }
-      if (pending) hideStepper();
+      if (pending) {
+        clearTimeout(announceTimer);
+        hideStepper();
+      }
       renderHistory();
     }
 
@@ -1355,6 +1358,7 @@
     }
 
     function announce(prefix = '') {
+      if (pendingVerification) return;
       clearTimeout(announceTimer);
       const { totalCents, invalidIds, unfinishedIds, deposit } = result;
       const excluded = invalidIds.length || unfinishedIds.length ? ` ${exclusion(invalidIds.length, unfinishedIds.length)}.` : '';
@@ -2018,6 +2022,7 @@
     }
 
     copyButton.addEventListener('click', async () => {
+      if (pendingVerification) return;
       const copied = await copyText(summaryText());
       clearTimeout(copyTimer);
       copyButton.textContent = copied ? 'Copied' : 'Copy failed';
