@@ -732,6 +732,65 @@ test('stale storage payloads cannot roll back a newer local save, and unrelated 
   assert.equal(ui.get('total').textContent, '$41.00');
   assert.equal(ui.get('storage-conflict').hidden, true);
 });
+test('an equal-revision interleaving leaves the losing tab in conflict with its own count', () => {
+  const storage = new Map(); const a = app(storage); const b = app(storage);
+  const get = storage.get.bind(storage);
+  let interleave = true;
+  storage.get = key => {
+    const value = get(key);
+    if (key === 'register-counter:state' && interleave) {
+      interleave = false;
+      b.enter('b1-count', '1');
+    }
+    return value;
+  };
+  a.enter('b20-count', '2');
+  storage.get = get;
+  assert.equal(JSON.parse(storage.get('register-counter:state')).revision, 1);
+  // Both tabs attempted revision 1. The last writer owns storage, but the
+  // other tab must not keep claiming its save landed.
+  b.storageEvent();
+  assert.equal(b.get('storage-conflict').hidden, false);
+  assert.equal(b.get('total').textContent, '$1.00');
+  const event = { preventDefault() { this.prevented = true; } };
+  b.event('beforeunload', event);
+  assert.equal(event.prevented, true);
+  b.get('keep-mine').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.count.rows.b1.count, '1');
+  assert.equal(b.get('storage-conflict').hidden, true);
+});
+test('a competing write before the read-back leaves the save dirty and shows conflict', () => {
+  const storage = new Map(); const a = app(storage);
+  const get = storage.get.bind(storage);
+  const set = storage.set.bind(storage);
+  const foreignCount = M.emptyCount();
+  foreignCount.rows.b1.count = '1';
+  const foreign = JSON.stringify({ v: 1, revision: 1, count: foreignCount, floatText: '300.00', expectedPlusFloat: false });
+  let stateReads = 0;
+  storage.get = key => {
+    if (key === 'register-counter:state') {
+      stateReads++;
+      // The first read builds revision 1; the competing write lands before
+      // the read-back of that same write.
+      if (stateReads === 2) set(key, foreign);
+    }
+    return get(key);
+  };
+  a.enter('b20-count', '2');
+  storage.get = get;
+  assert.equal(a.get('storage-conflict').hidden, false);
+  assert.equal(a.get('total').textContent, '$40.00');
+  const event = { preventDefault() { this.prevented = true; } };
+  a.event('beforeunload', event);
+  assert.equal(event.prevented, true);
+  a.get('keep-mine').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.count.rows.b20.count, '2');
+  assert.equal(a.get('storage-conflict').hidden, true);
+});
 
 test('a save that has not landed warns before navigation, and a landed save clears the warning', () => {
   const storage = new Map();

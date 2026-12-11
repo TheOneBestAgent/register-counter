@@ -582,6 +582,7 @@
     let applying = false;
     let damagedText = null;
     let damagedBackedUp = true;
+    let lastWritten = null;
 
     // Count, float and POS mode are one atomic localStorage write. Old keys are
     // read only for migration; a new snapshot always takes precedence.
@@ -654,6 +655,9 @@
       floatText = saved.floatText;
       expectedPlusFloat = saved.expectedPlusFloat;
       loadedRevision = saved.revision;
+      // Remember the exact stored text this tab now trusts, so a same-revision
+      // foreign write can be told apart from our own snapshot.
+      lastWritten = saved.revision >= 1 ? localStorage.getItem(stateKey) : null;
       dirty = false;
       byId('storage-conflict').hidden = true;
     }
@@ -734,7 +738,15 @@
         const revision = saved.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Revision limit');
         const snapshot = { v: 1, revision, count, floatText, expectedPlusFloat };
-        localStorage.setItem(stateKey, JSON.stringify(snapshot));
+        const written = JSON.stringify(snapshot);
+        localStorage.setItem(stateKey, written);
+        lastWritten = written;
+        if (localStorage.getItem(stateKey) !== written) {
+          // Another tab wrote over this save. Keep this tab's count and stay
+          // dirty so the cashier can choose Load theirs or Keep mine.
+          byId('storage-conflict').hidden = false;
+          return;
+        }
         loadedRevision = revision;
         dirty = false;
         byId('storage-conflict').hidden = true;
@@ -772,9 +784,14 @@
         if (event.storageArea && event.storageArea !== localStorage) return;
         // Read current storage rather than a potentially delayed event payload.
         const saved = readSnapshot();
+        const raw = localStorage.getItem(stateKey);
         const action = revisionAction(loadedRevision, saved.revision, dirty);
-        if (action === 'conflict') byId('storage-conflict').hidden = false;
-        else if (action === 'sync') loadSnapshot(saved);
+        const sameRevisionCollision = saved.revision >= 1 &&
+          saved.revision === loadedRevision && raw !== lastWritten;
+        if (action === 'conflict' || sameRevisionCollision) {
+          if (sameRevisionCollision) dirty = true;
+          byId('storage-conflict').hidden = false;
+        } else if (action === 'sync') loadSnapshot(saved);
       } catch { byId('storage-notice').hidden = false; }
     });
     byId('load-theirs').addEventListener('click', () => {
