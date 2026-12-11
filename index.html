@@ -288,6 +288,17 @@
       return true;
     }
 
+    // Upgrade a saved snapshot before validation. Only the current v1 shape is
+    // understood; anything else returns null so the damaged path keeps a raw
+    // copy instead of silently normalizing a record we cannot preserve.
+    function migrate(saved) {
+      if (!record(saved) || saved.v !== 1) return null;
+      if (!Number.isSafeInteger(saved.revision) || saved.revision < 1) return null;
+      if (typeof saved.floatText !== 'string' || typeof saved.expectedPlusFloat !== 'boolean') return null;
+      if (!isWellFormedCount(saved.count)) return null;
+      return saved;
+    }
+
     const HISTORY_LIMIT = 20;
 
     function savedCents(value) {
@@ -545,7 +556,7 @@
     }
 
     globalThis.RegisterModel = {
-      DENOMS, SANITY, MAX_COUNT, HISTORY_LIMIT, revisionAction, confirmationKey, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, isWellFormedCount, normalizeHistory, appendHistory, compute, planDeposit
+      DENOMS, SANITY, MAX_COUNT, HISTORY_LIMIT, revisionAction, confirmationKey, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, isWellFormedCount, migrate, normalizeHistory, appendHistory, compute, planDeposit
     };
   })();
 </script>
@@ -553,7 +564,7 @@
   'use strict';
 
   if (supportsBigInt && globalThis.RegisterModel) {
-    const { DENOMS, MAX_COUNT, revisionAction, confirmationKey, emptyCount, normalizeCount, isWellFormedCount, normalizeHistory, appendHistory, compute, formatCents, parseCount } = RegisterModel;
+    const { DENOMS, MAX_COUNT, revisionAction, confirmationKey, emptyCount, normalizeCount, migrate, normalizeHistory, appendHistory, compute, formatCents, parseCount } = RegisterModel;
     const byId = id => document.getElementById(id);
     const stateKey = 'register-counter:state';
     const damagedKey = 'register-counter:state:damaged';
@@ -655,12 +666,8 @@
       if (raw !== null) {
         let saved;
         try {
-          saved = JSON.parse(raw);
-          if (!saved || saved.v !== 1 || !Number.isSafeInteger(saved.revision) || saved.revision < 1 ||
-              typeof saved.floatText !== 'string' || typeof saved.expectedPlusFloat !== 'boolean' ||
-              !isWellFormedCount(saved.count)) {
-            throw new Error('Invalid saved snapshot');
-          }
+          saved = migrate(JSON.parse(raw));
+          if (!saved) throw new Error('Invalid saved snapshot');
         } catch {
           // Preserve the raw record before starting from a clean count. A later
           // save may replace the main key, but this recovery copy stays put.

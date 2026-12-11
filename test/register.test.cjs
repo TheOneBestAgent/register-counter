@@ -1026,3 +1026,23 @@ test('stepper does not discard an unfinished sum in count or rolls', () => {
   ui.step('c25-rolls');
   assert.equal(ui.get('c25-rolls').value, '1+');
 });
+
+test('migration keeps a valid v1 snapshot unchanged and refuses unknown shapes', () => {
+  const valid = { v: 1, revision: 4, count: counted({ b20: 2 }), floatText: '12.50', expectedPlusFloat: true };
+  assert.deepEqual(M.migrate(valid), valid);
+  assert.equal(M.migrate(null), null);
+  assert.equal(M.migrate('not a snapshot'), null);
+  assert.equal(M.migrate({ ...valid, v: 2 }), null);
+  const badCount = { ...valid, count: { ...valid.count, rows: { ...valid.count.rows, b1: { count: '1' } } } };
+  assert.equal(M.migrate(badCount), null);
+  assert.equal(M.migrate({ ...valid, revision: 0 }), null);
+});
+test('a future snapshot version is reported damaged, backed up, and left raw', () => {
+  const future = JSON.stringify({ v: 2, revision: 7, count: counted({ b20: 2 }), floatText: '5.00', expectedPlusFloat: false });
+  const storage = new Map([['register-counter:state', future]]);
+  const ui = app(storage);
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(storage.get('register-counter:state'), future);
+  assert.ok(damagedCopies(storage).some(entry => entry.raw === future));
+});
