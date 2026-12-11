@@ -96,6 +96,8 @@
     position: static; left: auto; right: auto; bottom: auto; margin-top: 12px;
     border: 1px solid #d4ded5; border-radius: 12px; box-shadow: none;
   }
+  .stepper-row td { padding: 0; }
+  body.stepper-in-flow .stepper-row .stepper { margin: 6px 0 10px; }
   body.stepper-in-flow main { padding-bottom: clamp(16px, 5vw, 48px); }
   .toast { display: flex; gap: 12px; align-items: center; margin-bottom: 16px; }
   .visually-hidden {
@@ -2075,6 +2077,9 @@
     // Touch toolbar: −1/+1/+5/+10 and Next, for the focused count or rolls field.
     const stepper = byId('stepper');
     const stepperHome = { parent: stepper.parentNode, next: stepper.nextSibling };
+    let stepperRow = null;
+    let stepperCell = null;
+    let adjustingScroll = false;
     const coarse = matchMedia('(pointer: coarse)');
 
     function showStepper(index, name) {
@@ -2136,23 +2141,55 @@
       return height;
     }
 
+    function removeStepperRow() {
+      if (stepperRow?.parentNode) stepperRow.remove();
+    }
+
+    function placeStepperBesideField() {
+      const active = document.activeElement;
+      if (!active || typeof active.closest !== 'function') return;
+      const row = active.closest('tr');
+      if (row && row.parentNode && typeof document.createElement === 'function') {
+        if (!stepperRow) {
+          stepperRow = document.createElement('tr');
+          stepperRow.className = 'stepper-row';
+          stepperCell = document.createElement('td');
+          stepperRow.append(stepperCell);
+        }
+        const columns = row.children ? row.children.length : 1;
+        stepperCell.colSpan = columns;
+        if (stepperRow.parentNode !== row.parentNode ||
+            stepperRow.previousElementSibling !== row) {
+          row.parentNode.insertBefore(stepperRow, row.nextSibling);
+        }
+        if (stepper.parentNode !== stepperCell) stepperCell.append(stepper);
+        return;
+      }
+      // Float, expected and default-float are not table rows; stay beside the
+      // money field (or panel) that owns them instead of at document end.
+      removeStepperRow();
+      const holder = active.closest('.money-field') ?? active.closest('.panel');
+      if (holder && holder.parentNode) holder.parentNode.insertBefore(stepper, holder.nextSibling);
+    }
+
+    function restoreStepperHome() {
+      if (stepperHome.next && stepperHome.next.parentNode === stepperHome.parent) {
+        stepperHome.parent.insertBefore(stepper, stepperHome.next);
+      } else {
+        stepperHome.parent.append(stepper);
+      }
+      removeStepperRow();
+    }
+
     function setStepperInFlow(inFlow) {
       if (stepperInFlow === inFlow) return;
       stepperInFlow = inFlow;
       document.body.classList.toggle('stepper-in-flow', inFlow);
       if (inFlow) {
-        // Keep the toolbar beside the panel holding the focused field instead
-        // of stranding it at the end of the document.
-        const active = document.activeElement;
-        const panel = active && typeof active.closest === 'function' ? active.closest('.panel') : null;
-        if (panel && typeof panel.after === 'function' && stepper.parentNode !== panel) panel.after(stepper);
+        placeStepperBesideField();
         setStepperSpace(0);
       } else {
-        if (stepperHome.next && stepperHome.next.parentNode === stepperHome.parent) {
-          stepperHome.parent.insertBefore(stepper, stepperHome.next);
-        } else {
-          stepperHome.parent.append(stepper);
-        }
+        restoreStepperHome();
         measureStepperSpace();
       }
     }
@@ -2201,17 +2238,33 @@
       }
     }
 
-    function keepStepperVisible() {
-      if (typeof stepper.getBoundingClientRect !== 'function' || typeof globalThis.scrollTo !== 'function') return;
+    function keepFieldAndToolbarVisible() {
+      const active = document.activeElement;
+      if (!active || active === document.body || !state.stepTarget ||
+          typeof active.getBoundingClientRect !== 'function' ||
+          typeof stepper.getBoundingClientRect !== 'function' ||
+          typeof globalThis.scrollTo !== 'function') return;
+      const field = active.getBoundingClientRect();
       const toolbar = stepper.getBoundingClientRect();
       const viewport = globalThis.visualViewport;
+      const visibleTop = viewport && typeof viewport.offsetTop === 'number' ? viewport.offsetTop : 0;
       const visibleBottom = Math.min(
         typeof globalThis.innerHeight === 'number' ? globalThis.innerHeight : Infinity,
-        viewport && typeof viewport.height === 'number' ? viewport.height : Infinity
+        viewport && typeof viewport.height === 'number' ? viewport.offsetTop + viewport.height : Infinity
       );
-      if (toolbar.top < 0 || toolbar.bottom > visibleBottom) {
-        const overflow = toolbar.bottom - (visibleBottom - 8);
-        globalThis.scrollTo(globalThis.scrollX ?? 0, (globalThis.scrollY ?? 0) + overflow);
+      const top = Math.min(field.top, toolbar.top);
+      const bottom = Math.max(field.bottom, toolbar.bottom);
+      let delta = 0;
+      if (bottom > visibleBottom - 8) delta = bottom - (visibleBottom - 8);
+      else if (top < visibleTop + 8) delta = top - (visibleTop + 8);
+      if (delta && !adjustingScroll) {
+        adjustingScroll = true;
+        globalThis.scrollTo(globalThis.scrollX ?? 0, (globalThis.scrollY ?? 0) + delta);
+        if (typeof globalThis.requestAnimationFrame === 'function') {
+          globalThis.requestAnimationFrame(() => { adjustingScroll = false; });
+        } else {
+          adjustingScroll = false;
+        }
       }
     }
 
@@ -2223,8 +2276,8 @@
       }
       if (keyboardNarrowsViewport()) {
         setStepperInFlow(true);
-        keepActiveFieldVisible();
-        keepStepperVisible();
+        placeStepperBesideField();
+        keepFieldAndToolbarVisible();
         return;
       }
       // The keyboard-like shrink is over. Try the fixed toolbar again on the
@@ -2236,8 +2289,8 @@
         if (toolbarCoversActiveField()) setStepperInFlow(true);
       }
       if (stepperInFlow) {
-        keepActiveFieldVisible();
-        keepStepperVisible();
+        placeStepperBesideField();
+        keepFieldAndToolbarVisible();
       }
     }
 
@@ -2259,6 +2312,12 @@
       });
       globalThis.visualViewport?.addEventListener('resize', () => syncStepperLayout({ afterFocus: true }));
       globalThis.visualViewport?.addEventListener('scroll', () => syncStepperLayout({ afterFocus: true }));
+      globalThis.addEventListener('scroll', () => {
+        // The toolbar lives next to the active row in the fallback, so keep that
+        // relationship after any scroll without rebuilding or moving focus.
+        if (!stepperInFlow || stepper.hidden) return;
+        placeStepperBesideField();
+      }, { passive: true });
     }
 
     // Keep focus (and the phone keyboard) on the field while tapping the toolbar.

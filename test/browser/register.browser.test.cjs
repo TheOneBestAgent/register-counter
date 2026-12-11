@@ -358,6 +358,53 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       } finally { await context.close(); }
     });
 
+    test('in-flow Next keeps the new field and toolbar together across the Coins/Bills boundary', async () => {
+      // Shrunk only: no expansion happens before both the field and toolbar are
+      // proved visible and a stepper tap changes the newly focused value.
+      const { context, page } = await open(track, { viewport: { width: 320, height: 844 } });
+      try {
+        await page.locator('#c25-count').focus();
+        await page.setViewportSize({ width: 320, height: 420 });
+        await layoutMetrics(page);
+        await page.evaluate(() => {
+          window.__stepperIdentity = document.getElementById('stepper');
+          window.__saveWrites = 0;
+          const original = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (...args) {
+            window.__saveWrites += 1;
+            return original.apply(this, args);
+          };
+        });
+        await page.locator('#stepper-next').click();
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'b1-count');
+        assert.equal(await page.evaluate(() => window.__stepperIdentity === document.getElementById('stepper')), true);
+        assert.match(await page.textContent('#stepper-label'), /\$1 count/);
+        assert.equal(await page.evaluate(() => window.__saveWrites), 0,
+          'moving the toolbar or focusing the next field must not save');
+        const metrics = await layoutMetrics(page);
+        assert.equal(metrics.inFlow, true);
+        assert.equal(metrics.position, 'static');
+        assert.equal(metrics.activeId, 'b1-count');
+        assert.ok(metrics.activeRect.top >= -1 && metrics.activeRect.bottom <= metrics.visibleBottom + 1,
+          `focused field ${metrics.activeRect.top}..${metrics.activeRect.bottom} is outside the viewport`);
+        assert.ok(metrics.stepperRect.top >= -1 &&
+          metrics.stepperRect.bottom <= metrics.visibleBottom + 1,
+          `toolbar ${metrics.stepperRect.top}..${metrics.stepperRect.bottom} is outside the viewport`);
+        // Both must be inside at the same time, not merely one after scrolling.
+        assert.ok(Math.min(metrics.activeRect.top, metrics.stepperRect.top) >= -1 &&
+          Math.max(metrics.activeRect.bottom, metrics.stepperRect.bottom) <= metrics.visibleBottom + 1,
+          'the focused field and toolbar must be visible together');
+        for (const target of metrics.hitTargets) {
+          assert.ok(target.onScreen && target.hit,
+            `${target.id} is not a reachable hit target after Next`);
+        }
+        const before = Number(await page.inputValue('#b1-count') || 0);
+        await page.locator('#stepper-plus-1').click();
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'b1-count');
+        assert.equal(Number(await page.inputValue('#b1-count') || 0), before + 1);
+      } finally { await context.close(); }
+    });
+
     test('expanding the viewport restores the fixed toolbar and a working stepper on the focused field', async () => {
       // Shrink then expand without blurring. The stepper taps must change the
       // count while the input keeps focus in both engines.
