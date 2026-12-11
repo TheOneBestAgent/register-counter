@@ -846,7 +846,7 @@
           // no longer the one the operator acknowledged.
           byId('storage-conflict').hidden = false;
           if (damagedText !== null) updateDamagedBanner();
-          return false;
+          return 'rejected';
         }
         if (damagedPendingRaw !== null) {
           if (raw === damagedPendingRaw) {
@@ -858,7 +858,7 @@
               updateDamagedBanner();
             } catch {
               byId('storage-notice').hidden = false;
-              return false;
+              return 'rejected';
             }
           } else {
             // The stored record already changed, so this write cannot replace
@@ -875,29 +875,48 @@
         const conflict = saved.revision !== loadedRevision || (hasBaseline && raw !== lastWritten);
         if (!force && conflict) {
           byId('storage-conflict').hidden = false;
-          return false;
+          return 'rejected';
         }
         const revision = saved.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Revision limit');
         const snapshot = { v: 1, revision, count, floatText, expectedPlusFloat, clearId };
         const written = JSON.stringify(snapshot);
-        localStorage.setItem(stateKey, written);
+        try {
+          localStorage.setItem(stateKey, written);
+        } catch {
+          byId('storage-notice').hidden = false;
+          return 'rejected';
+        }
         lastWritten = written;
-        if (localStorage.getItem(stateKey) !== written) {
+        let readBack;
+        let unreadable = false;
+        try {
+          readBack = localStorage.getItem(stateKey);
+        } catch {
+          // A read-back error is not proof the write was rejected. Try once
+          // more before calling the save unverified.
+          try { readBack = localStorage.getItem(stateKey); }
+          catch { unreadable = true; }
+        }
+        if (unreadable) {
+          byId('storage-notice').hidden = false;
+          return 'unverified';
+        }
+        if (readBack !== written) {
           // Another tab wrote over this save. Keep this tab's count and stay
           // dirty so the cashier can choose Load theirs or Keep mine.
           byId('storage-conflict').hidden = false;
-          return false;
+          return 'rejected';
         }
         loadedRevision = revision;
         dirty = false;
         byId('storage-conflict').hidden = true;
         byId('storage-notice').hidden = true;
         if (damagedText !== null) updateDamagedBanner();
-        return true;
+        return 'saved';
       } catch {
         byId('storage-notice').hidden = false;
-        return false;
+        return 'rejected';
       }
     }
 
@@ -1487,7 +1506,7 @@
       if (clearId) return true;
       const previous = clearId;
       clearId = newClearId();
-      if (!save()) {
+      if (save() !== 'saved') {
         clearId = previous;
         return false;
       }
@@ -1507,9 +1526,8 @@
       floatText = next.floatText;
       expectedPlusFloat = next.expectedPlusFloat;
       clearId = next.clearId === undefined ? clearId : next.clearId;
-      floatInput.value = floatText;
-      plusFloatInput.checked = expectedPlusFloat;
-      if (!save()) {
+      const outcome = save();
+      if (outcome === 'rejected') {
         // Storage still holds the previous shift, so do not pretend it changed.
         count = previous.count;
         floatText = previous.floatText;
@@ -1518,12 +1536,20 @@
         floatInput.value = floatText;
         plusFloatInput.checked = expectedPlusFloat;
         render();
-        return false;
+        return 'rejected';
       }
+      if (outcome === 'unverified') {
+        // The write may have landed, but it cannot be read back. Leave the
+        // visible screen alone and let the caller ask for a reload instead of
+        // claiming either state.
+        return 'unverified';
+      }
+      floatInput.value = floatText;
+      plusFloatInput.checked = expectedPlusFloat;
       render();
       firstCount.focus();
       announce(message);
-      return true;
+      return 'saved';
     }
 
     byId('new-count').addEventListener('click', () => {
@@ -1551,8 +1577,12 @@
         { count: emptyCount(), floatText: settings.defaultFloat, expectedPlusFloat, clearId: null },
         'Count cleared. Undo available until the next New count. '
       );
-      if (!cleared) {
+      if (cleared === 'rejected') {
         showText('shift-status', 'The shift was archived, but the count could not be reset. Your count is still here; keep this tab open and try again.');
+        return;
+      }
+      if (cleared === 'unverified') {
+        showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
         return;
       }
       // A second New count after typing a fresh shift is the next deliberate
@@ -1565,7 +1595,12 @@
 
     undoButton.addEventListener('click', () => {
       if (!undoSnapshot) return;
-      if (!applyShift({ ...undoSnapshot, clearId: null }, 'Count restored. ')) {
+      const restored = applyShift({ ...undoSnapshot, clearId: null }, 'Count restored. ');
+      if (restored === 'unverified') {
+        showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
+        return;
+      }
+      if (restored === 'rejected') {
         showText('shift-status', 'The count could not be restored. Keep this tab open and try again.');
         return;
       }
@@ -1658,7 +1693,12 @@
         clearId: null
       };
       const previous = { count, floatText, expectedPlusFloat };
-      if (!applyShift(next, 'Shift restored. Undo available. ')) {
+      const restored = applyShift(next, 'Shift restored. Undo available. ');
+      if (restored === 'unverified') {
+        showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
+        return;
+      }
+      if (restored === 'rejected') {
         showText('shift-status', 'That shift could not be restored. Keep this tab open and try again.');
         return;
       }

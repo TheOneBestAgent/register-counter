@@ -1534,3 +1534,65 @@ test('a failed default write keeps the previous default active and stored', () =
   ui.enter('b1-count', '1'); ui.get('new-count').fire('click');
   assert.equal(ui.get('float').value, '250');
 });
+
+test('an unreadable reset read-back reports unverified without claiming failed or cleared', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let blockReads = false;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && ++stateWrites === 2) blockReads = true;
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && blockReads) throw new Error('denied');
+    return get(key);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set; storage.get = get;
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.match(ui.get('shift-status').textContent, /unverified/i);
+  assert.match(ui.get('shift-status').textContent, /reload/i);
+  assert.doesNotMatch(ui.get('shift-status').textContent, /failed/i);
+  assert.doesNotMatch(ui.get('shift-status').textContent, /cleared/i);
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.b20.count, '');
+  assert.equal(saved.clearId, null);
+  const reloaded = app(storage);
+  assert.equal(reloaded.get('total').textContent, '$0.00');
+  assert.equal(reloaded.get('float').value, '300.00');
+});
+test('a one-time reset read-back error is reconciled by reading again', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b20-count', '2'); ui.enter('float', '50');
+  ui.get('toast').hidden = true;
+  const set = storage.set.bind(storage);
+  const get = storage.get.bind(storage);
+  let stateWrites = 0;
+  let throwsLeft = 0;
+  storage.set = (key, value) => {
+    const result = set(key, value);
+    if (key === 'register-counter:state' && ++stateWrites === 2) throwsLeft = 1;
+    return result;
+  };
+  storage.get = key => {
+    if (key === 'register-counter:state' && throwsLeft > 0) {
+      throwsLeft -= 1;
+      throw new Error('denied once');
+    }
+    return get(key);
+  };
+  ui.get('new-count').fire('click');
+  storage.set = set; storage.get = get;
+  assert.equal(ui.get('total').textContent, '$0.00');
+  assert.equal(ui.get('float').value, '300.00');
+  assert.equal(ui.get('toast').hidden, false);
+  assert.doesNotMatch(ui.get('shift-status').textContent, /unverified/i);
+});
