@@ -480,6 +480,34 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       } finally { await context.close(); }
     });
 
+    test('expanding with a toolbar button focused returns the toolbar to fixed and keeps the button usable', async () => {
+      const { context, page } = await open(track, { viewport: { width: 320, height: 844 } });
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        await page.locator('#c25-count').focus();
+        await page.setViewportSize({ width: 320, height: 420 });
+        await layoutMetrics(page);
+        await page.evaluate(() => {
+          window.__stepperButton = document.getElementById('stepper-plus-1');
+        });
+        await page.locator('#stepper-plus-1').focus();
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'stepper-plus-1');
+        await page.setViewportSize({ width: 320, height: 844 });
+        const expanded = await layoutMetrics(page);
+        assert.equal(expanded.inFlow, false);
+        assert.equal(expanded.position, 'fixed');
+        assert.ok(expanded.reserved + 0.5 >= expanded.stepperRect.height,
+          `reserved ${expanded.reserved}px is less than toolbar ${expanded.stepperRect.height}px`);
+        assert.equal(await page.evaluate(() => document.activeElement === window.__stepperButton), true,
+          'focus left the toolbar button on expansion');
+        const before = Number(await page.inputValue('#c25-count') || 0);
+        await page.locator('#stepper-plus-1').click();
+        assert.equal(Number(await page.inputValue('#c25-count') || 0), before + 1);
+        assert.deepEqual(errors, []);
+      } finally { await context.close(); }
+    });
+
     test('Download JSON keeps a saved shift distinct from the live shift', async () => {
       const { context, page } = await open(track);
       try {

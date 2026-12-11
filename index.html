@@ -2239,11 +2239,16 @@
       return visualShrunk || layoutShrunk;
     }
 
-    function toolbarCoversActiveField() {
+    function focusedFieldElement() {
       const active = document.activeElement;
-      if (!active || active === document.body || typeof active.getBoundingClientRect !== 'function' ||
+      return active && stepper.contains(active) ? stepperField() : active;
+    }
+
+    function toolbarCoversActiveField() {
+      const fieldElement = focusedFieldElement();
+      if (!fieldElement || fieldElement === document.body || typeof fieldElement.getBoundingClientRect !== 'function' ||
           typeof stepper.getBoundingClientRect !== 'function') return false;
-      const field = active.getBoundingClientRect();
+      const field = fieldElement.getBoundingClientRect();
       const toolbar = stepper.getBoundingClientRect();
       const viewport = globalThis.visualViewport;
       const visibleBottom = Math.min(
@@ -2254,10 +2259,11 @@
     }
 
     function keepActiveFieldVisible() {
-      const active = document.activeElement;
-      if (!active || active === document.body || !state.stepTarget || typeof active.getBoundingClientRect !== 'function' ||
+      const fieldElement = focusedFieldElement();
+      if (!fieldElement || fieldElement === document.body || !state.stepTarget ||
+          typeof fieldElement.getBoundingClientRect !== 'function' ||
           typeof stepper.getBoundingClientRect !== 'function') return;
-      const field = active.getBoundingClientRect();
+      const field = fieldElement.getBoundingClientRect();
       const toolbar = stepper.getBoundingClientRect();
       const viewport = globalThis.visualViewport;
       const visibleBottom = Math.min(
