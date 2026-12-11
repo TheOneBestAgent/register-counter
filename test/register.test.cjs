@@ -15,6 +15,9 @@ function counted(entries) {
   for (const [id, value] of Object.entries(entries)) count.rows[id].count = String(value);
   return count;
 }
+function snapshotRaw(revision, entries) {
+  return JSON.stringify({ v: 1, revision, count: counted(entries), floatText: '300.00', expectedPlusFloat: false });
+}
 function plan(entries, float) { return M.compute(counted(entries), float).deposit; }
 function pulls(plan) { return Object.fromEntries(plan.pulls.map(p => [p.id, p.pieces])); }
 
@@ -66,15 +69,14 @@ function app(storage = new Map(), options = {}) {
   document.getElementById = id => elements.get(id);
   document.createElement = tag => new Element(tag);
   const windowListeners = {};
-  const session = options.session ?? new Map();
-  const context = vm.createContext({ navigator: { locks: options.locks },
-    sessionStorage: { getItem: key => session.get(key) ?? null, setItem: (key, value) => session.set(key, value), removeItem: key => session.delete(key) },
+  const copied = [];
+  const context = vm.createContext({ navigator: { clipboard: { writeText: async value => { copied.push(value); } } },
     addEventListener: (type, handler) => { windowListeners[type] = handler; }, document, HTMLInputElement: Element, supportsBigInt: true,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(script('model'), context);
   vm.runInContext(script('ui'), context);
-  return { storage, session, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
+  return { storage, context, document, copied, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
       elements.get(id).focus();
@@ -114,6 +116,16 @@ test('below float leaves everything', () => {
   const p = plan({ b20: 1 }, '50');
   assert.equal(p.depositCents, 0n); assert.equal(p.leaveCents, 2000n); assert.equal(p.belowFloatCents, 3000n);
 });
+test('leave in drawer follows the achievable pull, not the target deposit', () => {
+  const p = plan({ c25: 3 }, '.20');
+  assert.equal(p.depositCents, 55n);
+  assert.equal(p.pulledCents, 50n);
+  assert.equal(p.leaveCents, 25n);
+  assert.equal(p.remainderCents, 5n);
+  const ui = app(); ui.enter('c25-count', '3'); ui.enter('float', '.20');
+  assert.equal(ui.get('leave').textContent, '$0.25');
+  assert.equal(ui.get('deposit').textContent, '$0.50 of $0.55 target');
+});
 for (const denom of M.DENOMS.filter(d => d.roll)) {
   test(`${denom.label} rolls, counts and fixed amounts sync`, () => {
     const count = M.emptyCount(); const row = count.rows[denom.id];
@@ -135,6 +147,412 @@ test('invalid denomination multiples and malformed counts are excluded', () => {
     assert.equal(result.rows[denom.id].ok, false); assert.equal(result.totalCents, 0n); assert.equal(result.deposit, null);
   }
   const count = counted({ c1: '1.2' }); assert.equal(M.compute(count, '0').rows.c1.ok, false);
+});
+test('a trailing plus is an unfinished sum, excluded from totals and deposit', () => {
+  assert.equal(M.parseCount('20+').unfinished, true);
+  assert.equal(M.parseCount('20+').value, 20n);
+  assert.equal(M.parseCount('20+15+').value, 35n);
+  assert.equal(M.parseCount('20+15').unfinished, undefined);
+  assert.ok(M.parseCount('20++').error);
+  const count = counted({ c25: '20+', b1: 2 });
+  const result = M.compute(count, '0');
+  assert.deepEqual([...result.unfinishedIds], ['c25']);
+  assert.equal(result.rows.c25.ok, false);
+  assert.equal(result.rows.c25.error, null);
+  assert.equal(result.totalCents, 200n);
+  assert.equal(result.deposit, null);
+  assert.equal(result.expected.pendingRows, 1);
+  const restored = M.normalizeCount(JSON.parse(JSON.stringify(count)));
+  assert.equal(restored.rows.c25.count, '20+');
+  assert.deepEqual([...M.compute(restored, '0').unfinishedIds], ['c25']);
+});
+test('unfinished sum survives blur and reload and reads as unfinished, not invalid', () => {
+  const ui = app(); ui.enter('c25-count', '20+');
+  assert.equal(ui.get('c25-count').value, '20+');
+  assert.equal(ui.get('c25-count').attributes['aria-invalid'], undefined);
+  assert.match(ui.get('excluded').textContent, /1 unfinished row/);
+  assert.match(ui.get('deposit-blocked').textContent, /Finish unfinished sums/);
+  assert.match(ui.get('unfinished-c25').textContent, /unfinished sum/);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  ui.enter('b1-count', '2');
+  assert.equal(ui.get('total').textContent, '$2.00');
+  ui.get('c25-count').blur();
+  assert.equal(ui.get('c25-count').value, '20+');
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('c25-count').value, '20+');
+  assert.equal(reloaded.get('c25-count').attributes['aria-invalid'], undefined);
+  assert.equal(reloaded.get('total').textContent, '$2.00');
+  assert.match(reloaded.get('excluded').textContent, /1 unfinished row/);
+});
+test('deposit panel and copied summary show the achievable amount and label the target', async () => {
+  const ui = app(); ui.enter('c25-count', '3'); ui.enter('float', '.20');
+  assert.equal(ui.get('deposit').textContent, '$0.50 of $0.55 target');
+  assert.match(ui.get('remainder').textContent, /Pulls total \$0\.50; \$0\.05 short/);
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Deposit: \$0\.50 of \$0\.55 target/);
+  const equal = app(); equal.enter('b1-count', '2'); equal.enter('float', '1');
+  assert.equal(equal.get('deposit').textContent, '$1.00');
+});
+test('summary text is built from data with an exact stable string', async () => {
+  const ui = app();
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [2026, 11, 11, 9, 5])); }
+  }
+  ui.context.Date = FakeDate;
+  ui.enter('c25-count', '3'); ui.enter('float', '.20'); ui.enter('expected', '.75');
+  ui.document.getElementById = () => { throw new Error('summary must not read the DOM'); };
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.copied.at(-1), [
+    'Register count — 2026-12-11 09:05',
+    '25¢: 3 → $0.75',
+    'Total: $0.75',
+    'Float: $0.20 · Leave: $0.25 · Deposit: $0.50 of $0.55 target',
+    'Pull: 25¢ ×2',
+    'Pulls total $0.50; $0.05 short of the exact deposit, so adjust by hand.',
+    'Expected: $0.75 · Balanced vs $0.75 expected'
+  ].join('\n'));
+});
+const damageKey = 'register-counter:state:damaged';
+function damagedCopies(storage) {
+  const raw = storage.get(damageKey);
+  return raw === undefined ? [] : JSON.parse(raw);
+}
+test('a damaged saved record is copied aside, reported, and the page stays usable', async () => {
+  for (const damaged of ['{"v":1,"revision":4,oops', '{"v":2}']) {
+    const storage = new Map([['register-counter:state', damaged]]);
+    const ui = app(storage);
+    assert.equal(ui.get('storage-damaged').hidden, false);
+    assert.equal(ui.get('total').textContent, '$0.00');
+    assert.ok(damagedCopies(storage).some(entry => entry.raw === damaged));
+    ui.enter('b1-count', '2');
+    assert.equal(ui.get('total').textContent, '$2.00');
+    assert.ok(damagedCopies(storage).some(entry => entry.raw === damaged));
+    assert.equal(app(storage).get('total').textContent, '$2.00');
+    ui.get('copy-damaged').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.copied.at(-1), damaged);
+  }
+});
+test('damaged recovery refuses to replace the main key without a durable backup', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const storage = new Map([['register-counter:state', damaged]]);
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === damageKey) throw new Error('quota');
+    return set(key, value);
+  };
+  const ui = app(storage);
+  assert.match(ui.get('storage-damaged-message').textContent, /reset to a clean count/);
+  assert.match(ui.get('storage-damaged-copy').textContent, /No durable copy.*keep this tab open/i);
+  ui.enter('b1-count', '2');
+  assert.equal(ui.get('total').textContent, '$2.00');
+  assert.equal(storage.get('register-counter:state'), damaged);
+  assert.equal(storage.get(damageKey), undefined);
+  storage.set = set;
+  ui.enter('b5-count', '1');
+  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b5.count, '1');
+  assert.match(ui.get('storage-damaged-copy').textContent, /durable copy/i);
+  assert.ok(damagedCopies(storage).some(entry => entry.raw === damaged));
+});
+test('distinct damaged records are preserved and identical repeats are not duplicated', () => {
+  const first = '{"v":1,"revision":4,oops';
+  const second = '{"v":1,"revision":9,also-bad';
+  const storage = new Map([['register-counter:state', first]]);
+  app(storage);
+  storage.set('register-counter:state', second);
+  app(storage);
+  app(storage);
+  const copies = damagedCopies(storage);
+  assert.deepEqual(copies.map(entry => entry.raw), [first, second]);
+  assert.ok(copies.every(entry => typeof entry.at === 'string'));
+});
+test('a well-formed envelope with an invalid nested count is treated as damaged', () => {
+  const counts = ['garbage', { v: 1, rows: { b1: { count: '1', rolls: '', amount: '', anchor: 'count' } } }];
+  for (const count of counts) {
+    const raw = JSON.stringify({ v: 1, revision: 1, count, floatText: '300.00', expectedPlusFloat: false });
+    const storage = new Map([['register-counter:state', raw]]);
+    const ui = app(storage);
+    assert.equal(ui.get('storage-damaged').hidden, false);
+    assert.equal(ui.get('total').textContent, '$0.00');
+    assert.ok(damagedCopies(storage).some(entry => entry.raw === raw));
+  }
+});
+test('isWellFormedCount accepts only fully formed counts', () => {
+  assert.equal(M.isWellFormedCount(M.emptyCount()), true);
+  const badField = M.emptyCount(); badField.rows.b1.count = 2;
+  const badAnchor = M.emptyCount(); badAnchor.rows.b1.anchor = 'rolls';
+  const badRow = M.emptyCount(); badRow.rows.b1 = 'garbage';
+  const extraRow = M.emptyCount(); extraRow.rows.zz = { count: '', rolls: '', amount: '', anchor: 'count' };
+  const missingRow = M.emptyCount(); delete missingRow.rows.b100;
+  const badExpected = M.emptyCount(); badExpected.expected = 3;
+  const badConfirmed = M.emptyCount(); badConfirmed.confirmed.b1 = 'nope';
+  for (const value of [badField, badAnchor, badRow, extraRow, missingRow, badExpected, badConfirmed, { v: 1, rows: 'garbage' }]) {
+    assert.equal(M.isWellFormedCount(value), false);
+  }
+});
+test('a failed damaged backup does not block saving after a valid foreign snapshot is loaded', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const storage = new Map([['register-counter:state', damaged]]);
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === damageKey) throw new Error('quota');
+    return set(key, value);
+  };
+  const ui = app(storage);
+  assert.match(ui.get('storage-damaged-copy').textContent, /No durable copy/i);
+  storage.set('register-counter:state', snapshotRaw(1, { b20: 1 }));
+  ui.storageEvent();
+  assert.equal(ui.get('total').textContent, '$20.00');
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('total').textContent, '$21.00');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.count.rows.b20.count, '1');
+  assert.equal(saved.count.rows.b1.count, '1');
+});
+test('a still-unbackupable damaged record stays intact and the page stays usable', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const storage = new Map([['register-counter:state', damaged]]);
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === damageKey) throw new Error('quota');
+    return set(key, value);
+  };
+  const ui = app(storage);
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.match(ui.get('storage-damaged-copy').textContent, /No durable copy/i);
+  assert.equal(ui.get('continue-damaged').hidden, false);
+  assert.equal(ui.get('dismiss-damaged').hidden, true);
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('total').textContent, '$1.00');
+  assert.equal(storage.get('register-counter:state'), damaged);
+  assert.equal(ui.get('storage-notice').hidden, false);
+  // Keep mine is refused while the damaged record has no backup.
+  ui.get('keep-mine').fire('click');
+  assert.equal(storage.get('register-counter:state'), damaged);
+  assert.equal(ui.get('storage-notice').hidden, false);
+  // After exporting the copy, continue retries the suspended save at once.
+  ui.get('continue-damaged').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.b1.count, '1');
+  assert.equal(ui.get('total').textContent, '$1.00');
+  assert.equal(ui.get('storage-conflict').hidden, true);
+  assert.equal(ui.get('storage-notice').hidden, true);
+  // The copy stays available even after replacement, and dismiss closes it.
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.equal(ui.get('copy-damaged').hidden, false);
+  assert.equal(ui.get('continue-damaged').hidden, true);
+  assert.equal(ui.get('dismiss-damaged').hidden, false);
+  ui.get('dismiss-damaged').fire('click');
+  assert.equal(ui.get('storage-damaged').hidden, true);
+});
+test('continue refuses to overwrite a foreign repair that lands before its write', () => {
+  const damaged = '{"v":1,"revision":4,oops';
+  const foreign = snapshotRaw(4, { b20: 2 });
+  const storage = new Map([['register-counter:state', damaged]]);
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === damageKey) throw new Error('quota');
+    return set(key, value);
+  };
+  const ui = app(storage);
+  ui.enter('b1-count', '1');
+  const get = storage.get.bind(storage);
+  let reads = 0;
+  let armed = true;
+  storage.get = key => {
+    const value = get(key);
+    if (key === 'register-counter:state' && armed) {
+      reads++;
+      // The first read is the handler's check; the foreign repair lands before
+      // the write preflight reads again.
+      if (reads === 2) {
+        set(key, foreign);
+        return get(key);
+      }
+    }
+    return value;
+  };
+  ui.get('continue-damaged').fire('click');
+  storage.get = get;
+  assert.equal(storage.get('register-counter:state'), foreign);
+  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b20.count, '2');
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(ui.get('total').textContent, '$1.00');
+  // A recovery action is still visible after the blocked retry.
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.equal(ui.get('copy-damaged').hidden, false);
+});
+test('detecting a damaged record does not claim the view was reset', () => {
+  const storage = new Map(); const ui = app(storage);
+  storage.set('register-counter:state', '{"v":1,"revision":4,oops');
+  ui.enter('b1-count', '11');
+  assert.equal(ui.get('total').textContent, '$11.00');
+  assert.equal(ui.get('storage-damaged').hidden, false);
+  assert.match(ui.get('storage-damaged-message').textContent, /could not be read/);
+  assert.doesNotMatch(ui.get('storage-damaged-message').textContent, /reset/);
+});
+function failNextSet(storage, key) {
+  const set = storage.set.bind(storage);
+  let armed = true;
+  storage.set = (name, value) => {
+    if (armed && name === key) { armed = false; throw new Error('quota'); }
+    return set(name, value);
+  };
+  return () => { storage.set = set; };
+}
+test('history validation drops malformed entries and caps at the fixed limit', () => {
+  const good = {
+    savedAt: new Date(1700000000000).toISOString(), count: counted({ b1: 2 }),
+    totalCents: '200', pulledCents: '100', depositCents: '100', summary: 'S'
+  };
+  const raw = [good, null, 'x', { ...good, savedAt: 'nope' }, { ...good, count: { v: 2 } },
+    { ...good, totalCents: '-1' }, { ...good, pulledCents: 'x' }, { ...good, summary: 3 }, { ...good, depositCents: 'x' }];
+  const clean = M.normalizeHistory(raw);
+  assert.equal(clean.length, 1);
+  assert.equal(clean[0].count.rows.b1.count, '2');
+  assert.equal(M.normalizeHistory('not an array').length, 0);
+  const many = Array.from({ length: M.HISTORY_LIMIT + 5 }, (_, index) => ({
+    ...good, savedAt: new Date(1700000000000 + index * 1000).toISOString(), summary: `S${index}`
+  }));
+  const capped = M.normalizeHistory(many);
+  assert.equal(capped.length, M.HISTORY_LIMIT);
+  assert.equal(capped.at(-1).summary, `S${M.HISTORY_LIMIT + 4}`);
+  let appended = [];
+  for (let index = 0; index < M.HISTORY_LIMIT + 3; index++) appended = M.appendHistory(appended, { ...good, summary: `A${index}` });
+  assert.equal(appended.length, M.HISTORY_LIMIT);
+  assert.equal(appended.at(-1).summary, `A${M.HISTORY_LIMIT + 2}`);
+});
+test('Save shift records the current count and totals, and past shifts can be viewed and copied', async () => {
+  const ui = app();
+  ui.enter('b20-count', '1'); ui.enter('float', '0');
+  ui.get('save-shift').fire('click');
+  const saved = JSON.parse(ui.storage.get('register-counter:history'));
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].totalCents, '2000');
+  assert.equal(saved[0].pulledCents, '2000');
+  assert.equal(saved[0].depositCents, '2000');
+  assert.equal(saved[0].count.rows.b20.count, '1');
+  assert.ok(!Number.isNaN(Date.parse(saved[0].savedAt)));
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  ui.get('toggle-history').fire('click');
+  assert.equal(ui.get('history').hidden, false);
+  const item = ui.get('history-list').children[0];
+  const text = item.children.map(child => child.textContent).join(' ');
+  assert.match(text, /Total \$20\.00/);
+  assert.match(text, /Deposit \$20\.00/);
+  const copy = item.children.find(child => child.tagName === 'button');
+  copy.fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /^Register count/);
+  assert.match(ui.copied.at(-1), /Deposit: \$20\.00/);
+});
+test('history reads and writes survive malformed stored entries', () => {
+  const good = {
+    savedAt: new Date(1700000000000).toISOString(), count: M.emptyCount(),
+    totalCents: '0', pulledCents: '0', depositCents: '0', summary: 'Old shift'
+  };
+  const storage = new Map([['register-counter:history', JSON.stringify([good, null, { bad: true }, { ...good, totalCents: 'x' }])]]);
+  const ui = app(storage);
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  ui.enter('b1-count', '1'); ui.get('save-shift').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 2);
+  assert.equal(saved.at(-1).totalCents, '100');
+  const corrupt = new Map([['register-counter:history', 'not json']]);
+  const empty = app(corrupt);
+  assert.equal(empty.get('toggle-history').textContent, 'Past shifts (0)');
+  empty.enter('b1-count', '1'); empty.get('save-shift').fire('click');
+  assert.equal(JSON.parse(corrupt.get('register-counter:history')).length, 1);
+});
+test('Save shift merges a competing write that lands before the read-back', () => {
+  const storage = new Map();
+  const a = app(storage); const b = app(storage);
+  b.enter('b20-count', '1'); b.get('save-shift').fire('click');
+  const competing = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(competing.length, 1);
+  // The competing tab's write was based on the empty list this tab also read.
+  storage.delete('register-counter:history');
+  a.enter('b1-count', '1');
+  const set = storage.set.bind(storage);
+  let armed = true;
+  storage.set = (key, value) => {
+    set(key, value);
+    if (key === 'register-counter:history' && armed) {
+      armed = false;
+      // The competing write lands after ours but before our read-back, so our
+      // own entry is missing and the merge has to recover both shifts.
+      set(key, JSON.stringify(competing));
+    }
+  };
+  a.get('save-shift').fire('click');
+  storage.set = set;
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.deepEqual(saved.map(entry => entry.totalCents).sort(), ['100', '2000']);
+  assert.equal(a.get('save-shift').textContent, 'Saved');
+  assert.equal(a.get('toggle-history').textContent, 'Past shifts (2)');
+});
+test('a storage clear event drops the cached history', () => {
+  const ui = app();
+  ui.enter('b1-count', '1'); ui.get('save-shift').fire('click');
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  ui.storage.clear();
+  ui.storageEvent({ key: null });
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (0)');
+  assert.equal(ui.get('history').hidden, true);
+});
+test('Save shift reports failure when its entry does not survive the write', () => {
+  const ui = app();
+  ui.enter('b1-count', '1');
+  const set = ui.storage.set.bind(ui.storage);
+  ui.storage.set = (key, value) => {
+    set(key, value);
+    if (key === 'register-counter:history') set(key, '[]');
+  };
+  ui.get('save-shift').fire('click');
+  ui.storage.set = set;
+  assert.equal(ui.get('save-shift').textContent, 'Save failed');
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  assert.equal(ui.get('history-list').children.length, 1);
+});
+test('Save shift refuses invalid or unfinished rows with a named message', () => {
+  const ui = app();
+  ui.enter('c25-count', '20+');
+  assert.equal(ui.get('save-shift').disabled, true);
+  assert.match(ui.get('save-shift-status').textContent, /unfinished row/i);
+  ui.get('save-shift').fire('click');
+  assert.equal(ui.storage.get('register-counter:history'), undefined);
+  assert.notEqual(ui.get('save-shift').textContent, 'Saved');
+  ui.enter('c25-count', '20');
+  ui.enter('b1-count', 'bad');
+  assert.equal(ui.get('save-shift').disabled, true);
+  assert.match(ui.get('save-shift-status').textContent, /invalid row/i);
+  ui.get('save-shift').fire('click');
+  assert.equal(ui.storage.get('register-counter:history'), undefined);
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('save-shift').disabled, false);
+  ui.get('save-shift').fire('click');
+  assert.equal(JSON.parse(ui.storage.get('register-counter:history')).length, 1);
+});
+test('New count keeps Undo until the next deliberate count action', () => {
+  const ui = app(); ui.enter('b20-count', '2');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('toast').hidden, false);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('toast').hidden, true);
+  ui.enter('b20-count', '1');
+  ui.get('new-count').fire('click');
+  ui.enter('b5-count', '1');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$5.00');
 });
 test('POS comparison includes float only when requested', () => {
   const count = counted({ b100: 4 }); count.expected = '100';
@@ -185,6 +603,31 @@ test('typing Loose preserves invalid Amount until correction or intentional clea
   ui.enter('c5-amount', ''); ui.enter('c5-count', '4');
   assert.equal(ui.get('total').textContent, '$2.20');
   assert.equal(ui.get('c5-amount').attributes['aria-invalid'], undefined);
+});
+test('blurring Loose during an invalid Amount restores the derived display', () => {
+  const ui = app(); ui.enter('b1-count', '2'); ui.enter('c5-amount', '.07');
+  ui.enter('c5-count', '9');
+  assert.equal(ui.get('c5-count').value, '9');
+  ui.get('c5-count').blur();
+  assert.equal(ui.get('c5-count').value, '');
+  assert.equal(ui.get('c5-amount').value, '.07');
+  assert.equal(ui.get('c5-amount').attributes['aria-invalid'], 'true');
+  assert.equal(ui.get('total').textContent, '$2.00');
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('c5-count').value, '');
+  assert.equal(reloaded.get('c5-amount').value, '.07');
+  assert.equal(reloaded.get('c5-amount').attributes['aria-invalid'], 'true');
+});
+test('an unfinished Rolls field keeps its text when Amount is invalid', () => {
+  const ui = app(); ui.enter('b1-count', '2'); ui.enter('c25-amount', '.07');
+  ui.enter('c25-rolls', '1+');
+  ui.get('c25-rolls').blur();
+  assert.equal(ui.get('c25-rolls').value, '1+');
+  assert.equal(ui.get('c25-amount').value, '.07');
+  const saved = JSON.parse(ui.storage.get('register-counter:state'));
+  assert.equal(saved.count.rows.c25.rolls, '1+');
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('c25-rolls').value, '1+');
 });
 test('UI rolls sync, invalid rolls block, and POS checkbox persists', () => {
   let ui = app(); ui.enter('c5-rolls', '1'); ui.enter('c5-amount', '3.00'); ui.enter('c5-rolls', '0');
@@ -365,7 +808,10 @@ test('unavailable storage keeps edits usable and warns, then detects conflict on
   storage.set = () => { throw new Error('quota'); };
   a.enter('b20-count', '2'); assert.equal(a.get('total').textContent, '$40.00');
   assert.equal(a.get('storage-notice').hidden, false);
+  const event = { preventDefault() { this.prevented = true; } }; a.event('beforeunload', event);
+  assert.equal(event.prevented, true);
   storage.set = set; b.enter('b1-count', '1'); a.storageEvent();
+  // The incoming foreign revision surfaces the conflict immediately.
   assert.equal(a.get('storage-conflict').hidden, false);
   assert.equal(a.get('total').textContent, '$40.00');
   a.get('keep-mine').fire('click'); assert.equal(app(storage).get('total').textContent, '$40.00');
@@ -397,157 +843,156 @@ test('stale storage payloads cannot roll back a newer local save, and unrelated 
   assert.equal(ui.get('total').textContent, '$41.00');
   assert.equal(ui.get('storage-conflict').hidden, true);
 });
-
-function lockQueue() {
-  const queue = [];
-  return { queue, request(name, callback) {
-    return new Promise((resolve, reject) => queue.push(() => {
-      try { resolve(callback()); } catch (error) { reject(error); }
-    }));
-  }, drain() { while (queue.length) queue.shift()(); } };
-}
-test('deterministic no-lock race detects two writes of the same next revision', () => {
+test('an equal-revision interleaving leaves the losing tab in conflict with its own count', () => {
   const storage = new Map(); const a = app(storage); const b = app(storage);
-  const get = storage.get.bind(storage); let interleave = true;
+  const get = storage.get.bind(storage);
+  let interleave = true;
   storage.get = key => {
     const value = get(key);
     if (key === 'register-counter:state' && interleave) {
-      interleave = false; b.enter('b1-count', '1');
+      interleave = false;
+      b.enter('b1-count', '1');
     }
     return value;
   };
   a.enter('b20-count', '2');
-  const saved = JSON.parse(storage.get('register-counter:state'));
-  assert.equal(saved.revision, 1); // Both read revision 0 before either write.
-  b.storageEvent({ key: 'register-counter:state', newValue: JSON.stringify(saved) });
+  storage.get = get;
+  assert.equal(JSON.parse(storage.get('register-counter:state')).revision, 1);
+  // Both tabs attempted revision 1. The last writer owns storage, but the
+  // other tab must not keep claiming its save landed.
+  b.storageEvent();
   assert.equal(b.get('storage-conflict').hidden, false);
   assert.equal(b.get('total').textContent, '$1.00');
-});
-test('cross-tab lock serializes compare and write; latest queued edit wins locally', () => {
-  const storage = new Map(); const locks = lockQueue();
-  const a = app(storage, { locks }); const b = app(storage, { locks });
-  a.enter('b20-count', '1'); a.enter('b20-count', '2'); b.enter('b1-count', '1');
-  assert.equal(storage.size, 0);
-  locks.drain();
-  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b20.count, '2');
-  assert.equal(b.get('storage-conflict').hidden, false);
-  b.get('keep-mine').fire('click'); locks.drain();
-  assert.equal(JSON.parse(storage.get('register-counter:state')).revision, 2);
-  assert.equal(app(storage).get('total').textContent, '$1.00');
-});
-test('load theirs cancels queued autosaves and queued keep mine', () => {
-  for (const force of [false, true]) {
-    const storage = new Map(); const locks = lockQueue();
-    const a = app(storage, { locks }); const b = app(storage, { locks });
-    a.enter('b20-count', '2'); locks.drain();
-    b.enter('b1-count', '1');
-    if (force) b.get('keep-mine').fire('click');
-    b.get('load-theirs').fire('click'); locks.drain();
-    assert.equal(app(storage).get('total').textContent, '$40.00');
-    assert.equal(b.get('total').textContent, '$40.00');
-  }
-});
-test('pending locked save survives reload, and dirty navigation requests browser warning', () => {
-  const storage = new Map(); const locks = lockQueue(); const a = app(storage, { locks });
-  a.enter('b20-count', '2');
-  const event = { preventDefault() { this.prevented = true; } }; a.event('beforeunload', event);
+  const event = { preventDefault() { this.prevented = true; } };
+  b.event('beforeunload', event);
   assert.equal(event.prevented, true);
-  const restored = app(storage, { locks, session: a.session });
-  assert.equal(restored.get('total').textContent, '$40.00');
-  locks.drain(); assert.equal(app(storage).get('total').textContent, '$40.00');
+  b.get('keep-mine').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.count.rows.b1.count, '1');
+  assert.equal(b.get('storage-conflict').hidden, true);
 });
-test('no-lock recovery preserves a colliding saved draft even before storage event delivery', () => {
-  const storage = new Map(); const a = app(storage); const b = app(storage);
-  const get = storage.get.bind(storage); let interleave = true;
+test('a competing write before the read-back leaves the save dirty and shows conflict', () => {
+  const storage = new Map(); const a = app(storage);
+  const get = storage.get.bind(storage);
+  const set = storage.set.bind(storage);
+  const foreignCount = M.emptyCount();
+  foreignCount.rows.b1.count = '1';
+  const foreign = JSON.stringify({ v: 1, revision: 1, count: foreignCount, floatText: '300.00', expectedPlusFloat: false });
+  let stateReads = 0;
   storage.get = key => {
-    const value = get(key);
-    if (key === 'register-counter:state' && interleave) { interleave = false; b.enter('b1-count', '1'); }
-    return value;
+    if (key === 'register-counter:state') {
+      stateReads++;
+      // The first read builds revision 1; the competing write lands before
+      // the read-back of that same write.
+      if (stateReads === 2) set(key, foreign);
+    }
+    return get(key);
   };
   a.enter('b20-count', '2');
-  const restored = app(storage, { session: b.session });
-  assert.equal(restored.get('total').textContent, '$1.00');
-  assert.equal(restored.get('storage-conflict').hidden, false);
-  restored.get('load-theirs').fire('click');
-  assert.equal(restored.get('total').textContent, '$40.00');
-});
-
-test('a later edit cancels queued force permission and must resolve a fresh conflict', () => {
-  const storage = new Map(); const locks = lockQueue();
-  const a = app(storage, { locks }); const b = app(storage, { locks });
-  a.enter('b20-count', '2'); locks.drain();
-  b.enter('b1-count', '1'); locks.drain();
-  b.get('keep-mine').fire('click'); b.enter('b1-count', '2'); locks.drain();
-  assert.equal(app(storage).get('total').textContent, '$40.00');
-  assert.equal(b.get('storage-conflict').hidden, false);
-});
-test('rejected locks use detected fallback; session storage failure keeps one-tab saves usable', async () => {
-  const session = new Map(); session.set = () => { throw new Error('denied'); };
-  const ui = app(new Map(), { session, locks: { request: () => Promise.reject(Object.assign(new Error('unavailable'), { name: 'NotSupportedError' })) } });
-  ui.enter('b20-count', '2'); await new Promise(resolve => setImmediate(resolve));
-  assert.equal(app(ui.storage).get('total').textContent, '$40.00');
-  assert.equal(ui.get('sync-notice').hidden, false);
-});
-test('same-revision collision followed by another save still preserves losing draft', () => {
-  const storage = new Map(); const a = app(storage); const b = app(storage);
-  const get = storage.get.bind(storage); let interleave = true; let competing;
-  storage.get = key => {
-    const value = get(key);
-    if (key === 'register-counter:state' && interleave) {
-      interleave = false; b.enter('b1-count', '1'); competing = get(key);
-    }
-    return value;
-  };
-  a.enter('b20-count', '2'); const firstWinner = storage.get('register-counter:state');
-  a.enter('b5-count', '1');
-  b.storageEvent({ key: 'register-counter:state', newValue: firstWinner });
-  assert.equal(b.get('total').textContent, '$1.00');
-  assert.equal(b.get('storage-conflict').hidden, false);
-  a.storageEvent({ key: 'register-counter:state', newValue: competing });
+  storage.get = get;
+  assert.equal(a.get('storage-conflict').hidden, false);
+  assert.equal(a.get('total').textContent, '$40.00');
+  const event = { preventDefault() { this.prevented = true; } };
+  a.event('beforeunload', event);
+  assert.equal(event.prevented, true);
+  a.get('keep-mine').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.count.rows.b20.count, '2');
   assert.equal(a.get('storage-conflict').hidden, true);
 });
-
-test('aborted or failed lock requests preserve the pending draft instead of writing unlocked', async () => {
-  for (const name of ['AbortError', 'InvalidStateError', 'Error']) {
-    const ui = app(new Map(), { locks: { request: () => Promise.reject(Object.assign(new Error('lock failed'), { name })) } });
-    ui.enter('b20-count', '2'); await new Promise(resolve => setImmediate(resolve));
-    assert.equal(ui.storage.size, 0);
-    assert.equal(JSON.parse(ui.session.get('register-counter:state:draft')).pending, true);
-    assert.equal(ui.get('storage-notice').hidden, false);
-  }
+test('a same-revision foreign write blocks the next save before its delayed event arrives', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b10-count', '1');
+  // Another tab's revision-1 write with a different count lands without an event.
+  storage.set('register-counter:state', snapshotRaw(1, { b20: 1 }));
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(ui.get('total').textContent, '$11.00');
+  assert.equal(JSON.parse(storage.get('register-counter:state')).count.rows.b20.count, '1');
+  ui.get('keep-mine').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:state'));
+  assert.equal(saved.revision, 2);
+  assert.equal(saved.count.rows.b10.count, '1');
+  assert.equal(saved.count.rows.b1.count, '1');
+  assert.equal(saved.count.rows.b20.count, '');
+  assert.equal(ui.get('storage-conflict').hidden, true);
+});
+test('a delayed same-revision event does not auto-sync a clean losing tab', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b1-count', '1');
+  const delayed = snapshotRaw(1, { b20: 1 });
+  storage.set('register-counter:state', snapshotRaw(2, { b20: 2 }));
+  ui.storageEvent({ key: 'register-counter:state', newValue: delayed });
+  assert.equal(ui.get('storage-conflict').hidden, false);
+  assert.equal(ui.get('total').textContent, '$1.00');
+  ui.get('load-theirs').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+});
+test('a stale event after clear and revision reuse does not conflict when storage matches this tab', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('b1-count', '1');
+  const stale = storage.get('register-counter:state');
+  storage.clear();
+  ui.storageEvent({ key: null });
+  ui.enter('b20-count', '1');
+  assert.equal(ui.get('total').textContent, '$20.00');
+  ui.storageEvent({ key: 'register-counter:state', newValue: stale });
+  assert.equal(ui.get('storage-conflict').hidden, true);
+  assert.equal(ui.get('total').textContent, '$20.00');
 });
 
-test('no-lock writes without session recovery warn before navigation even before collision event', () => {
-  const session = new Map(); session.set = () => { throw new Error('session denied'); };
-  const ui = app(new Map(), { session }); ui.enter('b20-count', '2');
-  assert.equal(app(ui.storage).get('total').textContent, '$40.00');
-  assert.match(ui.get('sync-notice').textContent, /cannot lock saves.*recover drafts/);
-  const event = { preventDefault() { this.prevented = true; } }; ui.event('beforeunload', event);
-  assert.equal(event.prevented, true);
+test('a save that has not landed warns before navigation, and a landed save clears the warning', () => {
+  const storage = new Map();
+  const ui = app(storage);
+  const set = storage.set.bind(storage);
+  storage.set = () => { throw new Error('quota'); };
+  ui.enter('b20-count', '2');
+  const blocked = { preventDefault() { this.prevented = true; } };
+  ui.event('beforeunload', blocked);
+  assert.equal(blocked.prevented, true);
+  storage.set = set;
+  ui.enter('b20-count', '3');
+  const landed = { preventDefault() { this.prevented = true; } };
+  ui.event('beforeunload', landed);
+  assert.equal(landed.prevented, undefined);
+  assert.equal(app(storage).get('total').textContent, '$60.00');
 });
-
-test('fallback reload retains ancestry for a delayed collision event after further saves', () => {
+test('an unresolved conflict keeps the beforeunload warning until a choice lands', () => {
   const storage = new Map(); const a = app(storage); const b = app(storage);
-  const get = storage.get.bind(storage); let interleave = true; let restored;
-  storage.get = key => {
-    const value = get(key);
-    if (key === 'register-counter:state' && interleave) {
-      interleave = false; b.enter('b1-count', '1'); restored = app(storage, { session: b.session });
-    }
-    return value;
-  };
-  a.enter('b20-count', '2'); const collision = storage.get('register-counter:state');
-  a.enter('b5-count', '1');
-  restored.storageEvent({ key: 'register-counter:state', newValue: collision });
-  assert.equal(restored.get('storage-conflict').hidden, false);
-  assert.equal(restored.get('total').textContent, '$1.00');
+  a.enter('b20-count', '2'); b.enter('b1-count', '1');
+  assert.equal(b.get('storage-conflict').hidden, false);
+  const event = { preventDefault() { this.prevented = true; } };
+  b.event('beforeunload', event);
+  assert.equal(event.prevented, true);
+  b.get('keep-mine').fire('click');
+  const after = { preventDefault() { this.prevented = true; } };
+  b.event('beforeunload', after);
+  assert.equal(after.prevented, undefined);
+});
+test('a foreign revision while dirty shows the conflict choices, and Load theirs clears the warning', () => {
+  const storage = new Map(); const a = app(storage); const b = app(storage);
+  const set = storage.set.bind(storage);
+  storage.set = () => { throw new Error('quota'); };
+  b.enter('b1-count', '1');
+  assert.equal(b.get('storage-notice').hidden, false);
+  storage.set = set;
+  a.enter('b20-count', '2');
+  b.storageEvent();
+  assert.equal(b.get('storage-conflict').hidden, false);
+  assert.equal(b.get('total').textContent, '$1.00');
+  b.get('load-theirs').fire('click');
+  assert.equal(b.get('total').textContent, '$40.00');
+  assert.equal(b.get('storage-conflict').hidden, true);
+  assert.equal(b.get('storage-notice').hidden, true);
 });
 
 for (const [field, delta, row] of [['b100-count', '1', 'b100'], ['c1-rolls', '-1', 'c1']]) {
   test(`stepper preserves invalid ${field} and its saved snapshot`, () => {
     for (const invalid of ['1' + '0'.repeat(24), 'bad', '-1', '1.5']) {
       const ui = app(); ui.enter('b1-count', '2'); ui.enter(field, invalid);
-      const saved = [...ui.storage]; const draft = [...ui.session];
+      const saved = [...ui.storage];
       const warning = ui.get(`err-${row}`).textContent;
       const amount = ui.get(`${row}-amount`).value;
       ui.step(field, delta);
@@ -557,7 +1002,6 @@ for (const [field, delta, row] of [['b100-count', '1', 'b100'], ['c1-rolls', '-1
       assert.equal(ui.get(`${row}-amount`).value, amount);
       assert.equal(ui.get('total').textContent, '$2.00');
       assert.deepEqual([...ui.storage], saved);
-      assert.deepEqual([...ui.session], draft);
     }
   });
 }
@@ -571,4 +1015,14 @@ test('stepper treats blank as zero and uses valid Amount-derived Loose despite s
   assert.equal(ui.get('c5-count').value, '3');
   assert.equal(ui.get('c5-amount').value, '0.15');
   assert.equal(ui.get('c5-count').attributes['aria-invalid'], undefined);
+});
+test('stepper does not discard an unfinished sum in count or rolls', () => {
+  const ui = app(); ui.enter('c25-count', '20+');
+  const saved = [...ui.storage];
+  ui.step('c25-count');
+  assert.equal(ui.get('c25-count').value, '20+');
+  assert.deepEqual([...ui.storage], saved);
+  ui.enter('c25-rolls', '1+');
+  ui.step('c25-rolls');
+  assert.equal(ui.get('c25-rolls').value, '1+');
 });

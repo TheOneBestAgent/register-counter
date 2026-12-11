@@ -50,7 +50,11 @@
   .pulls th:nth-child(2) { width: 24%; }
   .pulls th:nth-child(3) { width: 20%; }
   .pulls { margin: 16px 0; }
-  #copy { margin-top: 16px; }
+  .shift-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  #save-shift-status { margin: 8px 0 0; flex-basis: 100%; }
+  #history-list { margin: 0; padding-left: 1.2em; }
+  #history-list li { margin-bottom: 12px; }
+  #history-list button { margin-top: 6px; }
   input.flagged { border-color: #b7801c; background: #fff8e6; }
   #errors li { margin-bottom: 6px; }
   #errors li button { margin-left: 8px; min-height: 36px; padding: 4px 10px; }
@@ -107,7 +111,13 @@
       <button type="button" id="load-theirs">Load theirs</button>
       <button type="button" id="keep-mine">Keep mine</button>
     </div>
-    <p class="hint" id="sync-notice" hidden>Cross-tab locking is unavailable. Keep this tab open if a conflict appears; reload recovery also needs session storage.</p>
+    <div class="panel warning" id="storage-damaged" role="alert" hidden>
+      <p id="storage-damaged-message">The saved count could not be read.</p>
+      <p id="storage-damaged-copy"></p>
+      <button type="button" id="copy-damaged">Copy damaged text</button>
+      <button type="button" id="continue-damaged" hidden>I copied it — continue</button>
+      <button type="button" id="dismiss-damaged">Dismiss</button>
+    </div>
     <p class="hint" id="storage-notice" hidden>Autosave is unavailable in this browser. Don't close this tab until you're done.</p>
     <p class="hint" id="instructions">Type a count or an amount on any row. Rolls add to the row. If you typed an amount, it stays fixed when you change rolls, and the loose count adjusts. You can type sums like 40+40+12 in any count. Enter moves down the column. Left and right arrows step through rolls, then loose coins, then on to the next denomination.</p>
     <div class="tables" id="tables"></div>
@@ -141,7 +151,16 @@
         <p class="field-error" id="expected-error" hidden></p>
         <p id="over-short" hidden></p>
       </div>
-      <button type="button" id="copy">Copy summary</button>
+      <div class="shift-actions">
+        <button type="button" id="copy">Copy summary</button>
+        <button type="button" id="save-shift">Save shift</button>
+        <button type="button" id="toggle-history" aria-expanded="false">Past shifts (0)</button>
+      </div>
+      <p class="hint" id="save-shift-status" role="status" hidden></p>
+      <section class="panel" id="history" aria-labelledby="history-heading" hidden>
+        <h2 id="history-heading">Past shifts</h2>
+        <ul id="history-list"></ul>
+      </section>
     </section>
     <div class="stepper" id="stepper" role="toolbar" aria-label="Adjust count" hidden>
       <span id="stepper-label"></span>
@@ -184,13 +203,18 @@
     function parseCount(text) {
       const value = text.trim();
       if (!value) return { value: 0n };
-      // Sums like 40+40+12 are allowed; a trailing + (mid-typing) is ignored.
-      const parts = value.replace(/\+\s*$/, '').split('+').map(part => part.trim());
+      // Sums like 40+40+12 are allowed. A trailing + means the entry is still
+      // unfinished: keep its text, but do not count it yet.
+      const unfinished = value.endsWith('+');
+      const body = unfinished ? value.slice(0, -1).trim() : value;
+      if (!body) return unfinished ? { value: 0n, unfinished: true } : { value: 0n };
+      const parts = body.split('+').map(part => part.trim());
       if (!parts.every(part => wholeNumber.test(part))) {
         return { error: 'must be a whole number of zero or more (sums like 20+15 work too).' };
       }
       const total = parts.reduce((sum, part) => sum + BigInt(part.replace(/,/g, '')), 0n);
-      return total > MAX_COUNT ? { error: 'must be at most ' + MAX_COUNT + '.' } : { value: total };
+      if (total > MAX_COUNT) return { error: 'must be at most ' + MAX_COUNT + '.' };
+      return unfinished ? { value: total, unfinished: true } : { value: total };
     }
 
     function parseAmount(text) {
@@ -242,10 +266,72 @@
       return clean;
     }
 
+    // True only when normalizeCount can keep every part of the stored count.
+    // Anything it would silently drop (unknown or missing rows, non-string
+    // fields, unknown anchors, malformed confirmations) counts as damage.
+    function isWellFormedCount(value) {
+      if (!record(value) || value.v !== 1 || !record(value.rows)) return false;
+      if (typeof value.expected !== 'string' || !record(value.confirmed)) return false;
+      for (const [id, confirmation] of Object.entries(value.confirmed)) {
+        if (!DENOMS.some(denom => denom.id === id)) return false;
+        if (typeof confirmation !== 'string' || !/^\d+:\d+$/.test(confirmation)) return false;
+      }
+      if (Object.keys(value.rows).length !== DENOMS.length) return false;
+      for (const { id } of DENOMS) {
+        const row = value.rows[id];
+        if (!record(row)) return false;
+        for (const field of ['count', 'rolls', 'amount']) {
+          if (typeof row[field] !== 'string') return false;
+        }
+        if (row.anchor !== 'count' && row.anchor !== 'amount') return false;
+      }
+      return true;
+    }
+
+    const HISTORY_LIMIT = 20;
+
+    function savedCents(value) {
+      return typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : null;
+    }
+
+    function normalizeHistory(value) {
+      if (!Array.isArray(value)) return [];
+      const clean = [];
+      for (const entry of value) {
+        if (!record(entry)) continue;
+        if (typeof entry.savedAt !== 'string' || Number.isNaN(Date.parse(entry.savedAt))) continue;
+        if (typeof entry.summary !== 'string') continue;
+        if (!record(entry.count) || entry.count.v !== 1 || !record(entry.count.rows)) continue;
+        const totalCents = savedCents(entry.totalCents);
+        const pulledCents = entry.pulledCents === null ? null : savedCents(entry.pulledCents);
+        const depositCents = entry.depositCents === null ? null : savedCents(entry.depositCents);
+        if (totalCents === null) continue;
+        if (entry.pulledCents !== null && pulledCents === null) continue;
+        if (entry.depositCents !== null && depositCents === null) continue;
+        clean.push({
+          savedAt: entry.savedAt,
+          count: normalizeCount(entry.count),
+          totalCents: entry.totalCents,
+          pulledCents: pulledCents === null ? null : entry.pulledCents,
+          depositCents: depositCents === null ? null : entry.depositCents,
+          summary: entry.summary
+        });
+      }
+      return clean.slice(-HISTORY_LIMIT);
+    }
+
+    function appendHistory(history, entry, limit = HISTORY_LIMIT) {
+      return [...history, entry].slice(-limit);
+    }
+
     function computeRow(denom, row) {
       const { label, roll } = denom;
       const invalid = (field, text) => ({
         ok: false, error: { field, text }, loose: 0n, rolledPieces: 0n, pieces: 0n, cents: 0n,
+        display: { count: '', amount: '' }
+      });
+      const unfinished = (rolledPieces = 0n) => ({
+        ok: false, unfinished: true, error: null, loose: 0n, rolledPieces, pieces: 0n, cents: 0n,
         display: { count: '', amount: '' }
       });
 
@@ -253,6 +339,7 @@
       if (rolls.error) return invalid('rolls', `${label} rolls ${rolls.error}`);
       const rolledPieces = rolls.value * (roll ?? 0n);
       const rolledCents = rolledPieces * denom.cents;
+      if (rolls.unfinished) return unfinished(rolledPieces);
 
       // The displayed field is derived. Only the active entry and rolls are inputs to the math.
       let loose;
@@ -270,6 +357,7 @@
       } else {
         const count = parseCount(row.count);
         if (count.error) return invalid('count', `${label} count ${count.error}`);
+        if (count.unfinished) return unfinished(rolledPieces);
         loose = count.value;
       }
 
@@ -374,7 +462,6 @@
 
     function planDeposit(rows, totalCents, floatCents) {
       const depositCents = totalCents > floatCents ? totalCents - floatCents : 0n;
-      const leaveCents = totalCents - depositCents;
       const belowFloatCents = totalCents < floatCents ? floatCents - totalCents : 0n;
       let remainderCents = depositCents;
       let pulls = [];
@@ -395,7 +482,10 @@
           remainderCents = depositCents - best.pulledCents;
         }
       }
-      return { leaveCents, depositCents, belowFloatCents, pulls, pulledCents: depositCents - remainderCents, remainderCents };
+      const pulledCents = depositCents - remainderCents;
+      // Leave in drawer follows what can actually be pulled, not the target.
+      const leaveCents = totalCents - pulledCents;
+      return { leaveCents, depositCents, belowFloatCents, pulls, pulledCents, remainderCents };
     }
 
     function revisionAction(loadedRevision, savedRevision, dirty) {
@@ -409,6 +499,7 @@
     function compute(count, floatText, { expectedPlusFloat = false } = {}) {
       const rows = {};
       const invalidIds = [];
+      const unfinishedIds = [];
       const flagged = [];
       let totalCents = 0n;
       let coins = 0n;
@@ -418,7 +509,8 @@
         const row = computeRow(denom, count.rows[id]);
         rows[id] = row;
         if (!row.ok) {
-          invalidIds.push(id);
+          if (row.unfinished) unfinishedIds.push(id);
+          else invalidIds.push(id);
           continue;
         }
         totalCents += row.cents;
@@ -445,15 +537,15 @@
         plusFloat: expectedPlusFloat,
         needsFloat,
         targetCents,
-        pendingRows: invalidIds.length,
-        overShortCents: targetCents === null || invalidIds.length ? null : totalCents - targetCents
+        pendingRows: invalidIds.length + unfinishedIds.length,
+        overShortCents: targetCents === null || invalidIds.length || unfinishedIds.length ? null : totalCents - targetCents
       };
-      const deposit = float.error || invalidIds.length || flagged.length ? null : planDeposit(rows, totalCents, float.cents);
-      return { rows, totalCents, coins, bills, invalidIds, flagged, float, deposit, expected };
+      const deposit = float.error || invalidIds.length || unfinishedIds.length || flagged.length ? null : planDeposit(rows, totalCents, float.cents);
+      return { rows, totalCents, coins, bills, invalidIds, unfinishedIds, flagged, float, deposit, expected };
     }
 
     globalThis.RegisterModel = {
-      DENOMS, SANITY, MAX_COUNT, revisionAction, confirmationKey, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, compute, planDeposit
+      DENOMS, SANITY, MAX_COUNT, HISTORY_LIMIT, revisionAction, confirmationKey, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, isWellFormedCount, normalizeHistory, appendHistory, compute, planDeposit
     };
   })();
 </script>
@@ -461,9 +553,12 @@
   'use strict';
 
   if (supportsBigInt && globalThis.RegisterModel) {
-    const { DENOMS, MAX_COUNT, revisionAction, confirmationKey, emptyCount, normalizeCount, compute, formatCents, parseCount } = RegisterModel;
+    const { DENOMS, MAX_COUNT, revisionAction, confirmationKey, emptyCount, normalizeCount, isWellFormedCount, normalizeHistory, appendHistory, compute, formatCents, parseCount } = RegisterModel;
     const byId = id => document.getElementById(id);
     const stateKey = 'register-counter:state';
+    const damagedKey = 'register-counter:state:damaged';
+    const DAMAGED_LIMIT = 10;
+    const historyKey = 'register-counter:history';
     const countKey = 'register-counter:count';
     const floatKey = 'register-counter:float';
     const plusFloatKey = 'register-counter:expected-plus-float';
@@ -471,6 +566,7 @@
     const floatInput = byId('float');
     const expectedInput = byId('expected');
     const copyButton = byId('copy');
+    const saveShiftButton = byId('save-shift');
     const integer = new Intl.NumberFormat('en-US');
     const rows = [];
     const pullBody = byId('pulls').tBodies[0];
@@ -479,197 +575,332 @@
     let expectedPlusFloat = false;
     let result;
     let announceTimer;
-    let undoTimer;
     let undoSnapshot;
     let copyTimer;
+    let history = [];
 
     let loadedRevision = 0;
-    let loadedWriteId;
-    let lastOwnWrite;
-    let saveTicket = 0;
-    let resumeDraft = false;
-    let unprotectedWrite = false;
-    let lockManager;
-    try { lockManager = globalThis.navigator?.locks; } catch { /* Use conflict detection. */ }
-    if (typeof lockManager?.request !== 'function') lockManager = null;
-    byId('sync-notice').hidden = !!lockManager;
-    const draftKey = `${stateKey}:draft`;
-    const identity = saved => saved.writeId ?? JSON.stringify([saved.revision, saved.count, saved.floatText, saved.expectedPlusFloat]);
-    const currentState = () => ({ count, floatText, expectedPlusFloat });
-    function clearDraft() {
-      try { sessionStorage.removeItem(draftKey); } catch { /* Shared storage may still work. */ }
-    }
-    function storeDraft(snapshot, pending) {
-      try {
-        sessionStorage.setItem(draftKey, JSON.stringify({ snapshot, pending,
-          baseRevision: loadedRevision, baseWriteId: loadedWriteId }));
-        return true;
-      } catch {
-        if (!lockManager) {
-          byId('sync-notice').textContent = 'This browser cannot lock saves across tabs or recover drafts after reload. Use one tab and keep it open until you are done.';
-          byId('sync-notice').hidden = false;
-        }
-        return false;
-      }
-    }
     let dirty = false;
     let applying = false;
+    let damagedText = null;
+    let damagedBackedUp = true;
+    let damagedPendingRaw = null;
+    let damagedAcceptedRaw = null;
+    let damagedResetApplied = false;
+    let damagedDismissed = false;
+    let lastWritten = null;
 
     // Count, float and POS mode are one atomic localStorage write. Old keys are
     // read only for migration; a new snapshot always takes precedence.
+    function backupDamaged(raw) {
+      const existing = localStorage.getItem(damagedKey);
+      let copies = [];
+      if (existing !== null) {
+        let parsed;
+        try { parsed = JSON.parse(existing); } catch { /* Older single-string backup. */ }
+        if (Array.isArray(parsed) && parsed.length) {
+          copies = parsed.filter(entry => entry && typeof entry === 'object' &&
+            typeof entry.raw === 'string' && (entry.at === undefined || typeof entry.at === 'string'));
+        } else {
+          // Keep a legacy raw backup (or an unusable value) as one entry.
+          copies = [{ at: '', raw: existing }];
+        }
+      }
+      if (copies.some(entry => entry.raw === raw)) return;
+      copies.push({ at: new Date().toISOString(), raw });
+      localStorage.setItem(damagedKey, JSON.stringify(copies.slice(-DAMAGED_LIMIT)));
+    }
+
+    function updateDamagedBanner() {
+      const reset = damagedResetApplied ? ' The counter was reset to a clean count.' : '';
+      byId('storage-damaged-message').textContent = `The saved count could not be read.${reset}`;
+      byId('storage-damaged-copy').textContent = damagedBackedUp
+        ? 'A durable copy of the damaged data was kept in this browser.'
+        : 'No durable copy was made. Keep this tab open and copy the damaged text before closing it.';
+      let stillDamaged = false;
+      if (damagedPendingRaw !== null) {
+        try { stillDamaged = localStorage.getItem(stateKey) === damagedPendingRaw; } catch { /* Keep it available. */ }
+      }
+      byId('continue-damaged').hidden = !stillDamaged;
+      byId('dismiss-damaged').hidden = stillDamaged;
+      if (!damagedDismissed) byId('storage-damaged').hidden = false;
+    }
+
+    function applyDamagedReset() {
+      if (damagedText === null) return;
+      damagedResetApplied = true;
+      updateDamagedBanner();
+    }
+
+    function recoverDamaged(raw) {
+      if (damagedAcceptedRaw === raw) return;
+      if (damagedText !== raw) {
+        damagedResetApplied = false;
+        damagedDismissed = false;
+      }
+      damagedText = raw;
+      try {
+        backupDamaged(raw);
+        damagedBackedUp = true;
+        damagedPendingRaw = null;
+      } catch {
+        damagedBackedUp = false;
+        damagedPendingRaw = raw;
+      }
+      updateDamagedBanner();
+    }
+
     function readSnapshot() {
       const raw = localStorage.getItem(stateKey);
       if (raw !== null) {
-        const saved = JSON.parse(raw);
-        if (!saved || saved.v !== 1 || !Number.isSafeInteger(saved.revision) || saved.revision < 1 ||
-            typeof saved.floatText !== 'string' || typeof saved.expectedPlusFloat !== 'boolean') {
-          throw new Error('Invalid saved snapshot');
+        let saved;
+        try {
+          saved = JSON.parse(raw);
+          if (!saved || saved.v !== 1 || !Number.isSafeInteger(saved.revision) || saved.revision < 1 ||
+              typeof saved.floatText !== 'string' || typeof saved.expectedPlusFloat !== 'boolean' ||
+              !isWellFormedCount(saved.count)) {
+            throw new Error('Invalid saved snapshot');
+          }
+        } catch {
+          // Preserve the raw record before starting from a clean count. A later
+          // save may replace the main key, but this recovery copy stays put.
+          recoverDamaged(raw);
+          return {
+            snapshot: { revision: 0, count: emptyCount(), floatText: '300.00', expectedPlusFloat: false },
+            raw, damaged: true
+          };
         }
-        return { ...saved, count: normalizeCount(saved.count) };
+        return { snapshot: { ...saved, count: normalizeCount(saved.count) }, raw, damaged: false };
       }
       let legacyCount;
       try { legacyCount = JSON.parse(localStorage.getItem(countKey)); } catch { /* Empty legacy count. */ }
-      return { revision: 0, count: normalizeCount(legacyCount),
-        floatText: localStorage.getItem(floatKey) ?? '300.00',
-        expectedPlusFloat: localStorage.getItem(plusFloatKey) === 'true' };
+      return {
+        snapshot: { revision: 0, count: normalizeCount(legacyCount),
+          floatText: localStorage.getItem(floatKey) ?? '300.00',
+          expectedPlusFloat: localStorage.getItem(plusFloatKey) === 'true' },
+        raw: null, damaged: false
+      };
     }
 
-    function assignSnapshot(saved) {
+    function assignSnapshot(read) {
+      const saved = read.snapshot;
       count = saved.count;
       floatText = saved.floatText;
       expectedPlusFloat = saved.expectedPlusFloat;
       loadedRevision = saved.revision;
-      loadedWriteId = identity(saved);
-      lastOwnWrite = null;
+      // Remember the exact stored text this tab now trusts, so a same-revision
+      // foreign write can be told apart from our own snapshot.
+      lastWritten = saved.revision >= 1 ? read.raw : null;
       dirty = false;
       byId('storage-conflict').hidden = true;
     }
 
-    try { assignSnapshot(readSnapshot()); } catch {
-      byId('storage-notice').hidden = false;
+    function readHistory() {
+      try { return normalizeHistory(JSON.parse(localStorage.getItem(historyKey))); }
+      catch { return []; }
     }
 
-    function loadSnapshot(saved) {
-      ++saveTicket; // Invalidate queued autosaves, including an explicit Keep mine.
-      clearDraft();
-      unprotectedWrite = false;
+    function writeHistory(value) {
+      try {
+        localStorage.setItem(historyKey, JSON.stringify(value));
+        return true;
+      } catch {
+        byId('storage-notice').hidden = false;
+        return false;
+      }
+    }
+
+    function sameHistoryEntry(a, b) {
+      return a.savedAt === b.savedAt && a.summary === b.summary && a.totalCents === b.totalCents;
+    }
+
+    function persistShift(entry) {
+      const fresh = readHistory();
+      const next = appendHistory(fresh, entry);
+      if (!writeHistory(next)) return { saved: false, history: appendHistory(history, entry) };
+      let confirmed = readHistory();
+      if (confirmed.some(candidate => sameHistoryEntry(candidate, entry))) return { saved: true, history: confirmed };
+      // A writer replaced the list after our write. Merge into the fresh list
+      // once more; only report success when the read-back contains our entry.
+      const merged = appendHistory(readHistory(), entry);
+      if (writeHistory(merged)) {
+        confirmed = readHistory();
+        if (confirmed.some(candidate => sameHistoryEntry(candidate, entry))) return { saved: true, history: confirmed };
+      }
+      return { saved: false, history: appendHistory(history, entry) };
+    }
+
+    try {
+      const read = readSnapshot();
+      assignSnapshot(read);
+      if (read.damaged) applyDamagedReset();
+    } catch {
+      byId('storage-notice').hidden = false;
+    }
+    history = readHistory();
+
+    function loadSnapshot(read) {
       applying = true;
       try {
         // Blur may collapse a sum; suppress its save while replacing the state.
         dismissUndo();
         if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
-        assignSnapshot(saved);
+        assignSnapshot(read);
+        if (read.damaged) applyDamagedReset();
+        else if (damagedText !== null) updateDamagedBanner();
         floatInput.value = floatText;
         render();
       } finally { applying = false; }
     }
 
-    // A pending draft is tab-local, so reload cannot silently discard a save
-    // waiting for the origin's lock. Without locks retain the last write too:
-    // another process may replace it before its storage event reaches this tab.
-    try {
-      const draft = JSON.parse(sessionStorage.getItem(draftKey));
-      if (draft?.snapshot && !draft.pending && identity(draft.snapshot) === loadedWriteId) {
-        lastOwnWrite = draft.snapshot;
-      }
-      if (draft?.snapshot && typeof draft.snapshot.floatText === 'string' &&
-          typeof draft.snapshot.expectedPlusFloat === 'boolean' &&
-          (!draft.pending || (Number.isSafeInteger(draft.baseRevision) && typeof draft.baseWriteId === 'string')) &&
-          (draft.pending || identity(draft.snapshot) !== loadedWriteId)) {
-        const changed = draft.pending ? draft.baseWriteId !== loadedWriteId : true;
-        count = normalizeCount(draft.snapshot.count);
-        floatText = draft.snapshot.floatText;
-        expectedPlusFloat = draft.snapshot.expectedPlusFloat;
-        loadedRevision = draft.pending ? draft.baseRevision : draft.snapshot.revision;
-        loadedWriteId = draft.pending ? draft.baseWriteId : identity(draft.snapshot);
-        dirty = true;
-        byId('storage-conflict').hidden = !changed;
-        resumeDraft = !changed;
-      }
-    } catch { /* No tab-local recovery available. */ }
-
-    function writeSnapshot(force, ticket) {
-      if (ticket !== saveTicket) return;
+    function writeSnapshot(force, requiredRaw = null) {
       try {
-        const saved = readSnapshot();
-        if (!force && (revisionAction(loadedRevision, saved.revision, dirty) === 'conflict' || identity(saved) !== loadedWriteId)) {
+        const read = readSnapshot();
+        const saved = read.snapshot;
+        const raw = read.raw;
+        if (requiredRaw !== null && raw !== requiredRaw) {
+          // A forced retry may bypass a revision change, never a record that is
+          // no longer the one the operator acknowledged.
+          byId('storage-conflict').hidden = false;
+          if (damagedText !== null) updateDamagedBanner();
+          return;
+        }
+        if (damagedPendingRaw !== null) {
+          if (raw === damagedPendingRaw) {
+            // This write would replace the record whose backup failed.
+            try {
+              backupDamaged(damagedPendingRaw);
+              damagedBackedUp = true;
+              damagedPendingRaw = null;
+              updateDamagedBanner();
+            } catch {
+              byId('storage-notice').hidden = false;
+              return;
+            }
+          } else {
+            // The stored record already changed, so this write cannot replace
+            // the damaged text; try once more but do not block on the failure.
+            try {
+              backupDamaged(damagedPendingRaw);
+              damagedBackedUp = true;
+              damagedPendingRaw = null;
+              updateDamagedBanner();
+            } catch { /* Keep the in-memory copy and allow the save. */ }
+          }
+        }
+        const hasBaseline = loadedRevision >= 1 && lastWritten !== null;
+        const conflict = saved.revision !== loadedRevision || (hasBaseline && raw !== lastWritten);
+        if (!force && conflict) {
           byId('storage-conflict').hidden = false;
           return;
         }
         const revision = saved.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Revision limit');
-        const writeId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
-        const snapshot = { v: 1, revision, writeId, parentWriteId: identity(saved), ...currentState() };
-        localStorage.setItem(stateKey, JSON.stringify(snapshot));
+        const snapshot = { v: 1, revision, count, floatText, expectedPlusFloat };
+        const written = JSON.stringify(snapshot);
+        localStorage.setItem(stateKey, written);
+        lastWritten = written;
+        if (localStorage.getItem(stateKey) !== written) {
+          // Another tab wrote over this save. Keep this tab's count and stay
+          // dirty so the cashier can choose Load theirs or Keep mine.
+          byId('storage-conflict').hidden = false;
+          return;
+        }
         loadedRevision = revision;
-        loadedWriteId = writeId;
-        lastOwnWrite = snapshot;
         dirty = false;
-        if (lockManager) { clearDraft(); unprotectedWrite = false; }
-        else unprotectedWrite = !storeDraft(snapshot, false);
         byId('storage-conflict').hidden = true;
         byId('storage-notice').hidden = true;
+        if (damagedText !== null) updateDamagedBanner();
       } catch {
         byId('storage-notice').hidden = false;
       }
     }
 
-    function save(force = false) {
+    function save(force = false, requiredRaw = null) {
       dirty = true;
-      const ticket = ++saveTicket;
-      storeDraft(currentState(), true);
-      if (!lockManager) return writeSnapshot(force, ticket);
-      const fallback = error => {
-        if (ticket !== saveTicket) return;
-        // Aborted/unloading documents must never retry a queued write unlocked.
-        if (!['SecurityError', 'NotSupportedError'].includes(error?.name)) {
-          byId('storage-notice').hidden = false;
-          return;
-        }
-        lockManager = null;
-        byId('sync-notice').hidden = false;
-        writeSnapshot(force, ticket);
-      };
-      try {
-        // The read/compare/write all run inside the same origin-wide lock.
-        // Superseded requests do nothing; callbacks always use the latest draft.
-        lockManager.request(stateKey, () => writeSnapshot(force, ticket)).catch(fallback);
-      } catch (error) { fallback(error); }
+      writeSnapshot(force, requiredRaw);
     }
 
     addEventListener('beforeunload', event => {
-      if (!dirty && !unprotectedWrite) return;
+      if (!dirty) return;
       event.preventDefault();
       event.returnValue = '';
     });
 
     addEventListener('storage', event => {
-      if (event.key !== null && event.key !== stateKey && ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
+      if (event.key !== null && event.key !== stateKey && event.key !== historyKey && ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
+      if (event.key === null) {
+        // localStorage.clear() removes the history too; drop the cached list so
+        // the next save cannot resurrect entries the clear removed.
+        history = readHistory();
+        renderHistory();
+      }
+      if (event.key === historyKey) {
+        history = readHistory();
+        renderHistory();
+        return;
+      }
       try {
         if (event.storageArea && event.storageArea !== localStorage) return;
-        // Read current storage rather than a potentially delayed event payload.
-        const saved = readSnapshot();
-        let incoming;
-        try { incoming = JSON.parse(event.newValue); } catch { /* Cleared or legacy key. */ }
-        const sibling = candidate => candidate && lastOwnWrite && candidate.revision === lastOwnWrite.revision &&
-          candidate.parentWriteId === lastOwnWrite.parentWriteId && identity(candidate) !== identity(lastOwnWrite);
-        // Equal numeric revisions can be competing writes in the no-lock path.
-        // Keep the losing tab's draft instead of quietly replacing it with the winner.
-        const collision = identity(saved) !== loadedWriteId &&
-          (saved.revision === loadedRevision || sibling(saved) || sibling(incoming));
-        if (collision) {
-          dirty = true;
-          storeDraft(currentState(), true);
+        // Current storage supplies what Load theirs adopts; the event payload
+        // is extra evidence for a same-revision write delivered late.
+        const read = readSnapshot();
+        const saved = read.snapshot;
+        const raw = read.raw;
+        const hasBaseline = loadedRevision >= 1 && lastWritten !== null;
+        const action = revisionAction(loadedRevision, saved.revision, dirty);
+        const tabMatchesStorage = lastWritten !== null && raw === lastWritten;
+        const currentSameRevision = hasBaseline && !tabMatchesStorage &&
+          saved.revision === loadedRevision && raw !== lastWritten;
+        let eventSameRevision = false;
+        if (hasBaseline && !tabMatchesStorage && typeof event.newValue === 'string' &&
+            (event.key === stateKey || event.key === null)) {
+          try {
+            const incoming = JSON.parse(event.newValue);
+            eventSameRevision = incoming?.v === 1 && incoming.revision === loadedRevision &&
+              event.newValue !== lastWritten;
+          } catch { /* Not a saved snapshot. */ }
         }
-        const action = collision ? 'conflict' : revisionAction(loadedRevision, saved.revision, dirty);
-        if (action === 'conflict') byId('storage-conflict').hidden = false;
-        else if (action === 'sync') loadSnapshot(saved);
+        if (action === 'conflict' || currentSameRevision || eventSameRevision) {
+          if (currentSameRevision || eventSameRevision) dirty = true;
+          byId('storage-conflict').hidden = false;
+        } else if (action === 'sync') loadSnapshot(read);
       } catch { byId('storage-notice').hidden = false; }
     });
     byId('load-theirs').addEventListener('click', () => {
-      try { loadSnapshot(readSnapshot()); } catch { byId('storage-notice').hidden = false; }
+      try {
+        loadSnapshot(readSnapshot());
+        byId('storage-notice').hidden = true;
+      } catch { byId('storage-notice').hidden = false; }
     });
     byId('keep-mine').addEventListener('click', () => { save(true); render(); });
+    byId('continue-damaged').addEventListener('click', () => {
+      // The operator explicitly accepts replacing the damaged record after
+      // exporting it. Retry the suspended Keep mine, but only if the record on
+      // screen is still the acknowledged one.
+      const acknowledged = damagedText;
+      damagedAcceptedRaw = acknowledged;
+      damagedPendingRaw = null;
+      let stillDamaged = false;
+      try { stillDamaged = localStorage.getItem(stateKey) === acknowledged; } catch { /* Do not retry blindly. */ }
+      if (stillDamaged) {
+        save(true, acknowledged);
+        render();
+      } else {
+        updateDamagedBanner();
+      }
+    });
+    byId('dismiss-damaged').addEventListener('click', () => {
+      damagedDismissed = true;
+      byId('storage-damaged').hidden = true;
+    });
+    byId('copy-damaged').addEventListener('click', async () => {
+      if (damagedText === null) return;
+      const button = byId('copy-damaged');
+      const copied = await copyText(damagedText);
+      button.textContent = copied ? 'Copied' : 'Copy failed';
+      setTimeout(() => { button.textContent = 'Copy damaged text'; }, 2000);
+    });
 
     function showText(id, value) {
       const element = byId(id);
@@ -693,13 +924,54 @@
       setError(input, error ? errorId : '');
     }
 
-    function exclusion(size) {
-      return `Excludes ${size} invalid ${size === 1 ? 'row' : 'rows'}`;
+    function exclusion(invalidCount, unfinishedCount = 0) {
+      const parts = [];
+      if (invalidCount) parts.push(`${invalidCount} invalid ${invalidCount === 1 ? 'row' : 'rows'}`);
+      if (unfinishedCount) parts.push(`${unfinishedCount} unfinished ${unfinishedCount === 1 ? 'row' : 'rows'}`);
+      return parts.length ? `Excludes ${parts.join(' · ')}` : '';
     }
 
     function difference(cents) {
       if (cents === 0n) return 'Balanced';
       return cents > 0n ? `Over ${formatCents(cents)}` : `Short ${formatCents(-cents)}`;
+    }
+
+    function amountLabel(pulled, target) {
+      const achievable = formatCents(pulled);
+      return pulled === target ? achievable : `${achievable} of ${formatCents(target)} target`;
+    }
+
+    function depositLabel(deposit) {
+      return amountLabel(deposit.pulledCents, deposit.depositCents);
+    }
+
+    function belowFloatMessage(deposit) {
+      return deposit.belowFloatCents ? `Below float by ${formatCents(deposit.belowFloatCents)}.` : '';
+    }
+
+    function remainderMessage(deposit) {
+      return deposit.remainderCents
+        ? `Pulls total ${formatCents(deposit.pulledCents)}; ${formatCents(deposit.remainderCents)} short of the exact deposit, so adjust by hand.`
+        : '';
+    }
+
+    function overShortMessage({ expected, invalidIds, unfinishedIds, flagged }) {
+      const pendingParts = [];
+      if (invalidIds.length) pendingParts.push(`fix ${invalidIds.length} invalid ${invalidIds.length === 1 ? 'row' : 'rows'}`);
+      if (unfinishedIds.length) pendingParts.push(`finish ${unfinishedIds.length} unfinished ${unfinishedIds.length === 1 ? 'row' : 'rows'}`);
+      if (pendingParts.length) return `Pending: ${pendingParts.join(' and ')}`;
+      if (expected.needsFloat) return 'Enter the float to compare.';
+      if (expected.overShortCents === null) return '';
+      const suffix = flagged.length ? ' (unconfirmed rows)' : '';
+      const target = expected.targetCents === null ? '' : ` vs ${formatCents(expected.targetCents)}${expected.plusFloat ? ' expected incl. float' : ' expected'}`;
+      return `${difference(expected.overShortCents)}${target}${suffix}`;
+    }
+
+    function saveShiftBlockedMessage({ invalidIds, unfinishedIds }) {
+      const parts = [];
+      if (invalidIds.length) parts.push(`fix ${invalidIds.length} invalid ${invalidIds.length === 1 ? 'row' : 'rows'}`);
+      if (unfinishedIds.length) parts.push(`finish ${unfinishedIds.length} unfinished ${unfinishedIds.length === 1 ? 'row' : 'rows'}`);
+      return parts.length ? `Can't save this shift yet: ${parts.join(' and ')}.` : '';
     }
 
     function renderRow({ denom, fields }) {
@@ -719,9 +991,16 @@
 
     let flaggedIds = new Set();
 
-    function renderIssues({ invalidIds, flagged }) {
+    function renderIssues({ invalidIds, unfinishedIds, flagged }) {
       const list = byId('errors');
       list.replaceChildren();
+      for (const id of unfinishedIds) {
+        const item = document.createElement('li');
+        item.className = 'hint';
+        item.id = `unfinished-${id}`;
+        item.textContent = `${DENOMS.find(denom => denom.id === id).label}: unfinished sum. Add the next number to include this row.`;
+        list.append(item);
+      }
       for (const id of invalidIds) {
         const item = document.createElement('li');
         item.id = `err-${id}`;
@@ -743,18 +1022,18 @@
       list.hidden = !list.children.length;
     }
 
-    function renderDeposit({ deposit, invalidIds, float, rows: counted }) {
+    function renderDeposit({ deposit, invalidIds, unfinishedIds, float, rows: counted }) {
       showMoneyError(floatInput, float.error, floatText.trim() ? 'Float' : '');
       byId('deposit-plan').hidden = !deposit;
       showText('deposit-blocked', invalidIds.length ? 'Fix highlighted rows to see the deposit.' :
-        result.flagged.length ? 'Confirm the flagged rows to see the deposit.' : '');
+        unfinishedIds.length ? 'Finish unfinished sums to see the deposit.' :
+          result.flagged.length ? 'Confirm the flagged rows to see the deposit.' : '');
       if (!deposit) return;
 
       byId('leave').textContent = formatCents(deposit.leaveCents);
-      byId('deposit').textContent = formatCents(deposit.depositCents);
-      showText('below-float', deposit.belowFloatCents ? `Below float by ${formatCents(deposit.belowFloatCents)}.` : '');
-      showText('remainder', deposit.remainderCents ?
-        `Pulls total ${formatCents(deposit.pulledCents)}; ${formatCents(deposit.remainderCents)} short of the exact deposit, so adjust by hand.` : '');
+      byId('deposit').textContent = depositLabel(deposit);
+      showText('below-float', belowFloatMessage(deposit));
+      showText('remainder', remainderMessage(deposit));
 
       const pulls = new Map(deposit.pulls.map(({ id, pieces }) => [id, pieces]));
       pullBody.replaceChildren();
@@ -774,11 +1053,11 @@
 
     function render() {
       result = compute(count, floatText, { expectedPlusFloat });
-      const { totalCents, coins, bills, invalidIds, flagged, expected } = result;
+      const { totalCents, coins, bills, invalidIds, unfinishedIds, flagged, expected } = result;
       flaggedIds = new Set(flagged.map(({ id }) => id));
       byId('total').textContent = formatCents(totalCents);
       byId('pieces').textContent = `${integer.format(coins)} ${coins === 1n ? 'coin' : 'coins'} · ${integer.format(bills)} ${bills === 1n ? 'bill' : 'bills'}`;
-      showText('excluded', invalidIds.length ? exclusion(invalidIds.length) : '');
+      showText('excluded', exclusion(invalidIds.length, unfinishedIds.length));
 
       if (expectedInput !== document.activeElement) expectedInput.value = count.expected;
       plusFloatInput.checked = expectedPlusFloat;
@@ -789,22 +1068,21 @@
       showMoneyError(expectedInput, expected.error, 'Expected cash');
       const overShort = expected.overShortCents;
       byId('over-short').className = overShort === 0n ? 'balanced' : 'difference';
-      const suffix = invalidIds.length ? ' (excludes invalid rows)' : flagged.length ? ' (unconfirmed rows)' : '';
-      const target = expected.targetCents === null ? '' : ` vs ${formatCents(expected.targetCents)}${expected.plusFloat ? ' expected incl. float' : ' expected'}`;
-      const pending = invalidIds.length ? `Pending: fix ${invalidIds.length} invalid ${invalidIds.length === 1 ? 'row' : 'rows'}` : '';
-      const overShortText = pending || (expected.needsFloat ? 'Enter the float to compare.' :
-        overShort === null ? '' : `${difference(overShort)}${target}${suffix}`);
+      const overShortText = overShortMessage(result);
       showText('over-short', overShortText);
       const banner = byId('banner-over-short');
       banner.className = byId('over-short').className;
-      showText('banner-over-short', pending || (overShort === null ? '' : `${difference(overShort)}${target}${suffix}`));
+      showText('banner-over-short', overShortText);
+      const blockedSave = saveShiftBlockedMessage(result);
+      saveShiftButton.disabled = !!blockedSave;
+      showText('save-shift-status', blockedSave);
     }
 
     function announce(prefix = '') {
       clearTimeout(announceTimer);
-      const { totalCents, invalidIds, deposit } = result;
-      const excluded = invalidIds.length ? ` ${exclusion(invalidIds.length)}.` : '';
-      const depositText = deposit ? ` Deposit ${formatCents(deposit.depositCents)}.` : '';
+      const { totalCents, invalidIds, unfinishedIds, deposit } = result;
+      const excluded = invalidIds.length || unfinishedIds.length ? ` ${exclusion(invalidIds.length, unfinishedIds.length)}.` : '';
+      const depositText = deposit ? ` Deposit ${depositLabel(deposit)}.` : '';
       byId('announce').textContent = `${prefix}Total ${formatCents(totalCents)}.${excluded}${depositText}`;
     }
 
@@ -901,7 +1179,6 @@
           input.setAttribute('aria-label', `${label} ${labels[name]}`);
 
           input.addEventListener('input', () => {
-            dismissUndo();
             const row = count.rows[id];
             // Loose typing cannot silently replace an invalid Amount entry.
             // Keep Amount authoritative until it is corrected or cleared.
@@ -914,11 +1191,21 @@
           input.addEventListener('focus', () => showStepper(index, name));
           input.addEventListener('blur', () => {
             hideStepperSoon();
+            if (name === 'amount') return;
+            const state = count.rows[id];
+            const row = result.rows[id];
+            // A derived Loose field must not keep stale typed text when Amount
+            // is authoritative but invalid. Restore what the model displays.
+            if (name === 'count' && state.anchor === 'amount' && !row.ok) {
+              input.value = row.display.count;
+              return;
+            }
             // Collapse a typed sum (40+40+12) to its total once you leave the field.
-            if (name === 'amount' || !input.value.includes('+')) return;
+            if (!input.value.includes('+')) return;
             const parsed = parseCount(input.value);
-            if (parsed.error) return;
-            input.value = count.rows[id][name] = String(parsed.value);
+            // An unfinished sum is kept exactly as typed so it survives reload.
+            if (parsed.error || parsed.unfinished) return;
+            input.value = state[name] = String(parsed.value);
             update();
           });
           fields[name] = input;
@@ -938,7 +1225,6 @@
       update();
     });
     expectedInput.addEventListener('input', () => {
-      dismissUndo();
       count.expected = expectedInput.value;
       update();
     });
@@ -999,11 +1285,10 @@
       if (name === 'count' && state.anchor === 'amount' && !row.ok) return;
       // Invalid entries must be corrected by typing, never replaced with zero.
       const parsed = name === 'count' && state.anchor === 'amount' ? { value: row.loose } : parseCount(state[name]);
-      if (parsed.error) return;
+      if (parsed.error || parsed.unfinished) return;
       const base = name === 'rolls' || !row.ok ? parsed.value : row.loose;
       const next = base + BigInt(button.dataset.step);
       if (next > MAX_COUNT) return;
-      dismissUndo();
       state[name] = String(next < 0n ? 0n : next);
       if (name !== 'rolls') state.anchor = 'count';
       fields[name].value = state[name];
@@ -1017,7 +1302,6 @@
 
     function dismissUndo() {
       if (!undoSnapshot) return;
-      clearTimeout(undoTimer);
       undoSnapshot = null;
       if (document.activeElement === undoButton) firstCount.focus();
       toast.hidden = true;
@@ -1035,14 +1319,17 @@
 
     byId('new-count').addEventListener('click', () => {
       const hasEntries = count.expected || Object.values(count.rows).some(row => row.count || row.rolls || row.amount);
-      if (undoSnapshot || !hasEntries) {
+      if (!hasEntries) {
+        // Clearing an already empty count loses nothing, so keep any undo offer.
         firstCount.focus();
         return;
       }
+      // A second New count after typing a fresh shift is the next deliberate
+      // count action: the old offer gives way to the fresh snapshot.
+      if (undoSnapshot) dismissUndo();
       undoSnapshot = count;
       toast.hidden = false;
-      replaceCount(emptyCount(), 'Count cleared. Undo available. ');
-      undoTimer = setTimeout(dismissUndo, 5000);
+      replaceCount(emptyCount(), 'Count cleared. Undo available until the next New count. ');
     });
 
     undoButton.addEventListener('click', () => {
@@ -1057,7 +1344,7 @@
       const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
       const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
       const lines = [`Register count — ${date} ${time}`];
-      const { totalCents, invalidIds, flagged, float, deposit, expected } = result;
+      const { totalCents, invalidIds, unfinishedIds, flagged, float, deposit, expected } = result;
       for (const { id, label, roll } of DENOMS) {
         const row = result.rows[id];
         if (!row.ok || !row.pieces) continue;
@@ -1065,27 +1352,71 @@
         const detail = rolls ? `${row.loose} loose + ${rolls} ${rolls === 1n ? 'roll' : 'rolls'} = ` : '';
         lines.push(`${label}: ${detail}${row.pieces} → ${formatCents(row.cents)}`);
       }
-      const excluded = invalidIds.length ? ` (${exclusion(invalidIds.length).toLowerCase()})` : '';
+      const excluded = invalidIds.length || unfinishedIds.length ? ` (${exclusion(invalidIds.length, unfinishedIds.length).toLowerCase()})` : '';
       lines.push(`Total: ${formatCents(totalCents)}${excluded}`);
       for (const { text } of flagged) lines.push(`Unconfirmed — ${text}`);
 
       const floatLabel = float.error ? 'Float: invalid' : `Float: ${formatCents(float.cents)}`;
       if (deposit) {
-        lines.push(`${floatLabel} · Leave: ${formatCents(deposit.leaveCents)} · Deposit: ${formatCents(deposit.depositCents)}`);
-        if (deposit.belowFloatCents) lines.push(byId('below-float').textContent);
+        lines.push(`${floatLabel} · Leave: ${formatCents(deposit.leaveCents)} · Deposit: ${depositLabel(deposit)}`);
+        const belowFloat = belowFloatMessage(deposit);
+        if (belowFloat) lines.push(belowFloat);
         if (deposit.pulls.length) {
           const labels = new Map(DENOMS.map(({ id, label }) => [id, label]));
           lines.push(`Pull: ${deposit.pulls.map(({ id, pieces }) => `${labels.get(id)} ×${pieces}`).join(', ')}`);
         }
-        if (deposit.remainderCents) lines.push(byId('remainder').textContent);
+        const remainder = remainderMessage(deposit);
+        if (remainder) lines.push(remainder);
       } else {
         lines.push(`${floatLabel} · Deposit unavailable`);
       }
       if (expected.cents !== null) {
         const plus = expected.plusFloat ? ' + float' : '';
-        lines.push(`Expected: ${formatCents(expected.cents)}${plus} · ${byId('over-short').textContent}`);
+        lines.push(`Expected: ${formatCents(expected.cents)}${plus} · ${overShortMessage(result)}`);
       }
       return lines.join('\n');
+    }
+
+    function shiftTime(savedAt) {
+      const date = new Date(savedAt);
+      return Number.isNaN(date.getTime()) ? savedAt : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    }
+
+    function historyDeposit(entry) {
+      if (entry.pulledCents === null) return 'Deposit unavailable';
+      if (entry.depositCents === null) return `Deposit ${formatCents(BigInt(entry.pulledCents))}`;
+      return `Deposit ${amountLabel(BigInt(entry.pulledCents), BigInt(entry.depositCents))}`;
+    }
+
+    function renderHistory() {
+      const list = byId('history-list');
+      list.replaceChildren();
+      for (const [index, entry] of history.entries()) {
+        const item = document.createElement('li');
+        const when = document.createElement('strong');
+        when.textContent = shiftTime(entry.savedAt);
+        const totals = document.createElement('p');
+        totals.textContent = `Total ${formatCents(BigInt(entry.totalCents))} · ${historyDeposit(entry)}`;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.copyHistory = String(index);
+        button.textContent = 'Copy summary';
+        button.addEventListener('click', async () => {
+          const copied = await copyText(entry.summary);
+          button.textContent = copied ? 'Copied' : 'Copy failed';
+          setTimeout(() => { button.textContent = 'Copy summary'; }, 2000);
+        });
+        item.append(when);
+        item.append(totals);
+        item.append(button);
+        list.append(item);
+      }
+      const toggle = byId('toggle-history');
+      toggle.textContent = `Past shifts (${history.length})`;
+      toggle.disabled = history.length === 0;
+      const section = byId('history');
+      if (!history.length) section.hidden = true;
+      toggle.setAttribute('aria-expanded', String(!section.hidden));
     }
 
     async function copyText(value) {
@@ -1120,10 +1451,38 @@
       copyTimer = setTimeout(() => { copyButton.textContent = 'Copy summary'; }, 2000);
     });
 
+    saveShiftButton.addEventListener('click', () => {
+      const blocked = saveShiftBlockedMessage(result);
+      if (blocked) {
+        showText('save-shift-status', blocked);
+        return;
+      }
+      const entry = {
+        savedAt: new Date().toISOString(),
+        count: normalizeCount(count),
+        totalCents: String(result.totalCents),
+        pulledCents: result.deposit ? String(result.deposit.pulledCents) : null,
+        depositCents: result.deposit ? String(result.deposit.depositCents) : null,
+        summary: summaryText()
+      };
+      const outcome = persistShift(entry);
+      history = outcome.history;
+      renderHistory();
+      saveShiftButton.textContent = outcome.saved ? 'Saved' : 'Save failed';
+      showText('save-shift-status', outcome.saved ? 'Shift saved.' : 'Save failed; the shift is still shown in Past shifts.');
+      setTimeout(() => { saveShiftButton.textContent = 'Save shift'; }, 2000);
+    });
+
+    byId('toggle-history').addEventListener('click', () => {
+      const section = byId('history');
+      section.hidden = !section.hidden;
+      byId('toggle-history').setAttribute('aria-expanded', String(!section.hidden));
+    });
+
     render();
+    renderHistory();
     byId('counter').hidden = false;
     byId('unsupported').hidden = true;
-    if (resumeDraft) save();
   }
 </script>
 </body>
