@@ -163,6 +163,11 @@
         <button type="button" id="toggle-history" aria-expanded="false">Past shifts (0)</button>
       </div>
       <p class="hint" id="save-shift-status" role="status" hidden></p>
+      <div class="panel warning" id="restore-confirm" role="alertdialog" aria-labelledby="restore-confirm-message" hidden>
+        <p id="restore-confirm-message"></p>
+        <button type="button" id="restore-confirm-apply">Replace and archive current shift</button>
+        <button type="button" id="restore-confirm-cancel">Cancel</button>
+      </div>
       <section class="panel" id="history" aria-labelledby="history-heading" hidden>
         <h2 id="history-heading">Past shifts</h2>
         <ul id="history-list"></ul>
@@ -623,6 +628,7 @@
     let history = [];
     let clearId = null;
     let clearIdSequence = 0;
+    let pendingRestore = null;
     // Read the saved default once. It seeds only a no-snapshot load, never a
     // normal load and never the live float while a shift is open.
     let settings = readSettings();
@@ -1553,8 +1559,8 @@
     }
 
     byId('new-count').addEventListener('click', () => {
-      const hasEntries = count.expected || Object.values(count.rows).some(row => row.count || row.rolls || row.amount);
-      if (!hasEntries) {
+      closeRestoreConfirm();
+      if (!hasEntries()) {
         // Clearing an already empty count loses nothing, so keep any undo offer.
         firstCount.focus();
         return;
@@ -1685,7 +1691,16 @@
         .replace(/^Excludes /, 'Incomplete: ');
     }
 
-    function restoreEntry(entry) {
+    function hasEntries() {
+      return count.expected || Object.values(count.rows).some(row => row.count || row.rolls || row.amount);
+    }
+
+    function closeRestoreConfirm() {
+      pendingRestore = null;
+      byId('restore-confirm').hidden = true;
+    }
+
+    function applyRestoreEntry(entry) {
       const next = {
         count: normalizeCount(entry.count),
         floatText: entry.floatText,
@@ -1707,6 +1722,45 @@
       toast.hidden = false;
       showText('shift-status', '');
     }
+
+    function restoreEntry(entry) {
+      if (!hasEntries()) {
+        closeRestoreConfirm();
+        applyRestoreEntry(entry);
+        return;
+      }
+      pendingRestore = entry;
+      byId('restore-confirm-message').textContent =
+        `Replace the current ${formatCents(result.totalCents)} count? It will be archived in Past shifts first.`;
+      byId('restore-confirm').hidden = false;
+      byId('restore-confirm-apply').focus();
+    }
+
+    byId('restore-confirm-apply').addEventListener('click', () => {
+      const entry = pendingRestore;
+      if (!entry) return;
+      byId('restore-confirm').hidden = true;
+      if (hasEntries()) {
+        const archived = archiveCurrentShift();
+        if (!archived.saved) {
+          pendingRestore = null;
+          history = readHistory();
+          renderHistory();
+          showText('shift-status', archived.identitySaved
+            ? 'Restore did not apply: the current shift could not be archived. Keep this tab open and try again.'
+            : 'Restore did not apply: the replacement could not be saved. Keep this tab open and try again.');
+          return;
+        }
+        history = archived.history;
+        renderHistory();
+      }
+      pendingRestore = null;
+      applyRestoreEntry(entry);
+    });
+    byId('restore-confirm-cancel').addEventListener('click', () => {
+      closeRestoreConfirm();
+      firstCount.focus();
+    });
 
     function renderHistory() {
       const list = byId('history-list');

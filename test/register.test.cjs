@@ -1431,6 +1431,9 @@ test('Restore brings back a history entry count, float and POS mode with Undo pr
   const item = ui.get('history-list').children[0];
   const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
   restore.fire('click');
+  assert.equal(ui.get('restore-confirm').hidden, false);
+  assert.equal(ui.get('total').textContent, '$5.00');
+  ui.get('restore-confirm-apply').fire('click');
   assert.equal(ui.get('total').textContent, '$40.00');
   assert.equal(ui.get('float').value, '50');
   assert.equal(ui.get('expected-plus-float').checked, true);
@@ -1595,4 +1598,60 @@ test('a one-time reset read-back error is reconciled by reading again', () => {
   assert.equal(ui.get('float').value, '300.00');
   assert.equal(ui.get('toast').hidden, false);
   assert.doesNotMatch(ui.get('shift-status').textContent, /unverified/i);
+});
+
+function restoreHistoryStorage() {
+  const entry = {
+    savedAt: new Date(1700000000000).toISOString(), count: counted({ b20: 2 }),
+    floatText: '50', expectedPlusFloat: false, totalCents: '4000',
+    pulledCents: '4000', depositCents: '4000', summary: 'Older shift'
+  };
+  return new Map([['register-counter:history', JSON.stringify([entry])]]);
+}
+test('Restore over a populated count archives the displaced shift first', () => {
+  const storage = restoreHistoryStorage(); const ui = app(storage);
+  ui.enter('b5-count', '1'); ui.enter('b1-count', '2'); ui.enter('float', '10');
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('restore-confirm').hidden, false);
+  assert.equal(ui.get('total').textContent, '$7.00');
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  ui.get('restore-confirm-apply').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 2);
+  const displaced = saved.find(entry => entry.cleared === true);
+  assert.equal(displaced.totalCents, '700');
+  assert.equal(displaced.floatText, '10');
+  assert.equal(typeof displaced.clearId, 'string');
+  const reloaded = app(storage);
+  assert.equal(reloaded.get('total').textContent, '$40.00');
+  assert.equal(reloaded.get('toggle-history').textContent, 'Past shifts (2)');
+});
+test('Restore over an empty count needs no confirmation and archives nothing', () => {
+  const storage = restoreHistoryStorage(); const ui = app(storage);
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  assert.equal(ui.get('restore-confirm').hidden, true);
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('float').value, '50');
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+});
+test('a failed displaced-shift archive leaves the live count untouched', () => {
+  const storage = restoreHistoryStorage(); const ui = app(storage);
+  ui.enter('b5-count', '1'); ui.enter('b1-count', '2'); ui.enter('float', '10');
+  const item = ui.get('history-list').children[0];
+  const restore = item.children.find(child => child.tagName === 'button' && child.textContent === 'Restore');
+  restore.fire('click');
+  const restoreSet = failNextSet(storage, 'register-counter:history');
+  ui.get('restore-confirm-apply').fire('click');
+  restoreSet();
+  assert.equal(ui.get('total').textContent, '$7.00');
+  assert.equal(ui.get('float').value, '10');
+  assert.equal(JSON.parse(storage.get('register-counter:history')).length, 1);
+  assert.match(ui.get('shift-status').textContent, /Restore did not apply/i);
+  assert.equal(ui.get('restore-confirm').hidden, true);
 });
