@@ -610,6 +610,29 @@
       }
     }
 
+    function sameHistoryEntry(a, b) {
+      return a.savedAt === b.savedAt && a.summary === b.summary && a.totalCents === b.totalCents;
+    }
+
+    function persistShift(entry) {
+      // Read twice. The second read lands after any save that arrived while the
+      // first read was in flight, so that entry is merged rather than erased.
+      readHistory();
+      const fresh = readHistory();
+      const next = appendHistory(fresh, entry);
+      if (!writeHistory(next)) return { saved: false, history: appendHistory(history, entry) };
+      let confirmed = readHistory();
+      if (confirmed.some(candidate => sameHistoryEntry(candidate, entry))) return { saved: true, history: confirmed };
+      // A writer replaced the list after our write. Merge into the fresh list
+      // once more; only report success when the read-back contains our entry.
+      const merged = appendHistory(readHistory(), entry);
+      if (writeHistory(merged)) {
+        confirmed = readHistory();
+        if (confirmed.some(candidate => sameHistoryEntry(candidate, entry))) return { saved: true, history: confirmed };
+      }
+      return { saved: false, history: appendHistory(history, entry) };
+    }
+
     try { assignSnapshot(readSnapshot()); } catch {
       byId('storage-notice').hidden = false;
     }
@@ -660,6 +683,12 @@
 
     addEventListener('storage', event => {
       if (event.key !== null && event.key !== stateKey && event.key !== historyKey && ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
+      if (event.key === null) {
+        // localStorage.clear() removes the history too; drop the cached list so
+        // the next save cannot resurrect entries the clear removed.
+        history = readHistory();
+        renderHistory();
+      }
       if (event.key === historyKey) {
         history = readHistory();
         renderHistory();
@@ -1233,12 +1262,10 @@
         depositCents: result.deposit ? String(result.deposit.depositCents) : null,
         summary: summaryText()
       };
-      const next = appendHistory(history, entry);
-      const stored = writeHistory(next);
-      // Keep the in-page list usable for this session even if storage refused it.
-      history = normalizeHistory(next);
+      const outcome = persistShift(entry);
+      history = outcome.history;
       renderHistory();
-      saveShiftButton.textContent = stored ? 'Saved' : 'Save failed';
+      saveShiftButton.textContent = outcome.saved ? 'Saved' : 'Save failed';
       setTimeout(() => { saveShiftButton.textContent = 'Save shift'; }, 2000);
     });
 

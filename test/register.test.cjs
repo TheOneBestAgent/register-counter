@@ -217,6 +217,15 @@ test('a damaged saved record is copied aside, reported, and the page stays usabl
     assert.equal(ui.copied.at(-1), damaged);
   }
 });
+function failNextSet(storage, key) {
+  const set = storage.set.bind(storage);
+  let armed = true;
+  storage.set = (name, value) => {
+    if (armed && name === key) { armed = false; throw new Error('quota'); }
+    return set(name, value);
+  };
+  return () => { storage.set = set; };
+}
 test('history validation drops malformed entries and caps at the fixed limit', () => {
   const good = {
     savedAt: new Date(1700000000000).toISOString(), count: counted({ b1: 2 }),
@@ -280,6 +289,50 @@ test('history reads and writes survive malformed stored entries', () => {
   assert.equal(empty.get('toggle-history').textContent, 'Past shifts (0)');
   empty.enter('b1-count', '1'); empty.get('save-shift').fire('click');
   assert.equal(JSON.parse(corrupt.get('register-counter:history')).length, 1);
+});
+test('Save shift merges a concurrent tab save instead of erasing it', () => {
+  const storage = new Map();
+  const a = app(storage); const b = app(storage);
+  a.enter('b1-count', '1'); b.enter('b20-count', '1');
+  const get = storage.get.bind(storage);
+  let interleave = true;
+  storage.get = key => {
+    const value = get(key);
+    if (key === 'register-counter:history' && interleave) {
+      interleave = false;
+      b.get('save-shift').fire('click');
+    }
+    return value;
+  };
+  a.get('save-shift').fire('click');
+  storage.get = get;
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 2);
+  assert.deepEqual(saved.map(entry => entry.totalCents).sort(), ['100', '2000']);
+  assert.equal(a.get('toggle-history').textContent, 'Past shifts (2)');
+});
+test('a storage clear event drops the cached history', () => {
+  const ui = app();
+  ui.enter('b1-count', '1'); ui.get('save-shift').fire('click');
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  ui.storage.clear();
+  ui.storageEvent({ key: null });
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (0)');
+  assert.equal(ui.get('history').hidden, true);
+});
+test('Save shift reports failure when its entry does not survive the write', () => {
+  const ui = app();
+  ui.enter('b1-count', '1');
+  const set = ui.storage.set.bind(ui.storage);
+  ui.storage.set = (key, value) => {
+    set(key, value);
+    if (key === 'register-counter:history') set(key, '[]');
+  };
+  ui.get('save-shift').fire('click');
+  ui.storage.set = set;
+  assert.equal(ui.get('save-shift').textContent, 'Save failed');
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  assert.equal(ui.get('history-list').children.length, 1);
 });
 test('New count keeps Undo until the next deliberate count action', () => {
   const ui = app(); ui.enter('b20-count', '2');
