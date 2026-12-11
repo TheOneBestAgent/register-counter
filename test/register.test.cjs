@@ -181,6 +181,26 @@ test('deposit panel and copied summary show the achievable amount and label the 
   const equal = app(); equal.enter('b1-count', '2'); equal.enter('float', '1');
   assert.equal(equal.get('deposit').textContent, '$1.00');
 });
+test('summary text is built from data with an exact stable string', async () => {
+  const ui = app();
+  class FakeDate extends Date {
+    constructor(...args) { super(...(args.length ? args : [2026, 11, 11, 9, 5])); }
+  }
+  ui.context.Date = FakeDate;
+  ui.enter('c25-count', '3'); ui.enter('float', '.20'); ui.enter('expected', '.75');
+  ui.document.getElementById = () => { throw new Error('summary must not read the DOM'); };
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(ui.copied.at(-1), [
+    'Register count — 2026-12-11 09:05',
+    '25¢: 3 → $0.75',
+    'Total: $0.75',
+    'Float: $0.20 · Leave: $0.20 · Deposit: $0.50 of $0.55 target',
+    'Pull: 25¢ ×2',
+    'Pulls total $0.50; $0.05 short of the exact deposit, so adjust by hand.',
+    'Expected: $0.75 · Balanced vs $0.75 expected'
+  ].join('\n'));
+});
 test('a damaged saved record is copied aside, reported, and the page stays usable', async () => {
   for (const damaged of ['{"v":1,"revision":4,oops', '{"v":2}']) {
     const storage = new Map([['register-counter:state', damaged]]);

@@ -1131,18 +1131,20 @@
       const floatLabel = float.error ? 'Float: invalid' : `Float: ${formatCents(float.cents)}`;
       if (deposit) {
         lines.push(`${floatLabel} · Leave: ${formatCents(deposit.leaveCents)} · Deposit: ${depositLabel(deposit)}`);
-        if (deposit.belowFloatCents) lines.push(byId('below-float').textContent);
+        const belowFloat = belowFloatMessage(deposit);
+        if (belowFloat) lines.push(belowFloat);
         if (deposit.pulls.length) {
           const labels = new Map(DENOMS.map(({ id, label }) => [id, label]));
           lines.push(`Pull: ${deposit.pulls.map(({ id, pieces }) => `${labels.get(id)} ×${pieces}`).join(', ')}`);
         }
-        if (deposit.remainderCents) lines.push(byId('remainder').textContent);
+        const remainder = remainderMessage(deposit);
+        if (remainder) lines.push(remainder);
       } else {
         lines.push(`${floatLabel} · Deposit unavailable`);
       }
       if (expected.cents !== null) {
         const plus = expected.plusFloat ? ' + float' : '';
-        lines.push(`Expected: ${formatCents(expected.cents)}${plus} · ${byId('over-short').textContent}`);
+        lines.push(`Expected: ${formatCents(expected.cents)}${plus} · ${overShortMessage(result)}`);
       }
       return lines.join('\n');
     }
