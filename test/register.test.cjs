@@ -66,13 +66,14 @@ function app(storage = new Map(), options = {}) {
   document.getElementById = id => elements.get(id);
   document.createElement = tag => new Element(tag);
   const windowListeners = {};
-  const context = vm.createContext({ navigator: {},
+  const copied = [];
+  const context = vm.createContext({ navigator: { clipboard: { writeText: async value => { copied.push(value); } } },
     addEventListener: (type, handler) => { windowListeners[type] = handler; }, document, HTMLInputElement: Element, supportsBigInt: true,
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(script('model'), context);
   vm.runInContext(script('ui'), context);
-  return { storage, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
+  return { storage, context, document, copied, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
     step(id, delta = '1') {
       elements.get(id).focus();
@@ -133,6 +134,82 @@ test('invalid denomination multiples and malformed counts are excluded', () => {
     assert.equal(result.rows[denom.id].ok, false); assert.equal(result.totalCents, 0n); assert.equal(result.deposit, null);
   }
   const count = counted({ c1: '1.2' }); assert.equal(M.compute(count, '0').rows.c1.ok, false);
+});
+test('a trailing plus is an unfinished sum, excluded from totals and deposit', () => {
+  assert.equal(M.parseCount('20+').unfinished, true);
+  assert.equal(M.parseCount('20+').value, 20n);
+  assert.equal(M.parseCount('20+15+').value, 35n);
+  assert.equal(M.parseCount('20+15').unfinished, undefined);
+  assert.ok(M.parseCount('20++').error);
+  const count = counted({ c25: '20+', b1: 2 });
+  const result = M.compute(count, '0');
+  assert.deepEqual([...result.unfinishedIds], ['c25']);
+  assert.equal(result.rows.c25.ok, false);
+  assert.equal(result.rows.c25.error, null);
+  assert.equal(result.totalCents, 200n);
+  assert.equal(result.deposit, null);
+  assert.equal(result.expected.pendingRows, 1);
+  const restored = M.normalizeCount(JSON.parse(JSON.stringify(count)));
+  assert.equal(restored.rows.c25.count, '20+');
+  assert.deepEqual([...M.compute(restored, '0').unfinishedIds], ['c25']);
+});
+test('unfinished sum survives blur and reload and reads as unfinished, not invalid', () => {
+  const ui = app(); ui.enter('c25-count', '20+');
+  assert.equal(ui.get('c25-count').value, '20+');
+  assert.equal(ui.get('c25-count').attributes['aria-invalid'], undefined);
+  assert.match(ui.get('excluded').textContent, /1 unfinished row/);
+  assert.match(ui.get('deposit-blocked').textContent, /Finish unfinished sums/);
+  assert.match(ui.get('unfinished-c25').textContent, /unfinished sum/);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  ui.enter('b1-count', '2');
+  assert.equal(ui.get('total').textContent, '$2.00');
+  ui.get('c25-count').blur();
+  assert.equal(ui.get('c25-count').value, '20+');
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('c25-count').value, '20+');
+  assert.equal(reloaded.get('c25-count').attributes['aria-invalid'], undefined);
+  assert.equal(reloaded.get('total').textContent, '$2.00');
+  assert.match(reloaded.get('excluded').textContent, /1 unfinished row/);
+});
+test('deposit panel and copied summary show the achievable amount and label the target', async () => {
+  const ui = app(); ui.enter('c25-count', '3'); ui.enter('float', '.20');
+  assert.equal(ui.get('deposit').textContent, '$0.50 of $0.55 target');
+  assert.match(ui.get('remainder').textContent, /Pulls total \$0\.50; \$0\.05 short/);
+  ui.get('copy').fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /Deposit: \$0\.50 of \$0\.55 target/);
+  const equal = app(); equal.enter('b1-count', '2'); equal.enter('float', '1');
+  assert.equal(equal.get('deposit').textContent, '$1.00');
+});
+test('a damaged saved record is copied aside, reported, and the page stays usable', async () => {
+  for (const damaged of ['{"v":1,"revision":4,oops', '{"v":2}']) {
+    const storage = new Map([['register-counter:state', damaged]]);
+    const ui = app(storage);
+    assert.equal(ui.get('storage-damaged').hidden, false);
+    assert.equal(ui.get('total').textContent, '$0.00');
+    assert.equal(storage.get('register-counter:state:damaged'), damaged);
+    ui.enter('b1-count', '2');
+    assert.equal(ui.get('total').textContent, '$2.00');
+    assert.equal(storage.get('register-counter:state:damaged'), damaged);
+    assert.equal(app(storage).get('total').textContent, '$2.00');
+    ui.get('copy-damaged').fire('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(ui.copied.at(-1), damaged);
+  }
+});
+test('blurring Loose during an invalid Amount restores the derived display', () => {
+  const ui = app(); ui.enter('b1-count', '2'); ui.enter('c5-amount', '.07');
+  ui.enter('c5-count', '9');
+  assert.equal(ui.get('c5-count').value, '9');
+  ui.get('c5-count').blur();
+  assert.equal(ui.get('c5-count').value, '');
+  assert.equal(ui.get('c5-amount').value, '.07');
+  assert.equal(ui.get('c5-amount').attributes['aria-invalid'], 'true');
+  assert.equal(ui.get('total').textContent, '$2.00');
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('c5-count').value, '');
+  assert.equal(reloaded.get('c5-amount').value, '.07');
+  assert.equal(reloaded.get('c5-amount').attributes['aria-invalid'], 'true');
 });
 test('POS comparison includes float only when requested', () => {
   const count = counted({ b100: 4 }); count.expected = '100';
