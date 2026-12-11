@@ -1412,3 +1412,27 @@ test('one plus click bubbles but never runs the stepper step handler', () => {
   assert.equal(ui.document.activeElement, input);
   assert.equal(ui.get('c25-count').attributes['aria-invalid'], undefined);
 });
+
+test('error messages are native controls that activate from the keyboard', () => {
+  const ui = app();
+  ui.enter('c25-rolls', 'bad'); ui.enter('c5-count', 'bad'); ui.enter('b1-count', '1');
+  for (const [controlId, fieldId] of [['err-c25', 'c25-rolls'], ['err-c5', 'c5-count']]) {
+    const control = ui.get(controlId);
+    assert.equal(control.tagName, 'button');
+    assert.equal(control.dataset.target, fieldId);
+    ui.enter('b1-count', '1');
+    control.fire('keydown', { key: 'Enter' });
+    assert.equal(ui.document.activeElement, ui.get(fieldId));
+    assert.equal(ui.get(fieldId).value, 'bad');
+    assert.equal(ui.get(fieldId).selectionStart, 0);
+    assert.equal(ui.get(fieldId).selectionEnd, 3);
+  }
+  const unfinished = app();
+  unfinished.enter('c25-count', '20+'); unfinished.enter('b1-count', '2');
+  const control = unfinished.get('unfinished-c25');
+  assert.equal(control.tagName, 'button');
+  assert.equal(control.dataset.target, 'c25-count');
+  control.fire('keydown', { key: 'Enter' });
+  assert.equal(unfinished.document.activeElement, unfinished.get('c25-count'));
+  assert.equal(unfinished.get('c25-count').value, '20+');
+});

@@ -58,6 +58,10 @@
   input.flagged { border-color: #b7801c; background: #fff8e6; }
   #errors li { margin-bottom: 6px; }
   #errors li button { margin-left: 8px; min-height: 36px; padding: 4px 10px; }
+  #errors li button.issue-jump {
+    margin-left: 0; min-height: 0; padding: 0; border: 0; background: none;
+    color: inherit; text-align: left; text-decoration: underline;
+  }
   .check { display: flex; align-items: center; gap: 10px; min-height: 44px; margin-top: 6px; line-height: 1.3; }
   .check input { width: 22px; height: 22px; min-height: 0; flex: none; margin: 0; }
   #banner-over-short { margin-top: 8px; font-size: 20px; font-weight: 700; }
@@ -1058,13 +1062,24 @@
 
     let flaggedIds = new Set();
 
-    function targetIssue(item, target) {
-      item.dataset.target = target;
-      item.addEventListener('click', event => {
-        if (event.target.closest('button')) return;
+    function issueControl(item, id, text, target) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'issue-jump';
+      button.id = id;
+      button.dataset.target = target;
+      button.textContent = text;
+      const activate = () => {
         const input = byId(target);
         if (input) focusAndSelect(input);
+      };
+      button.addEventListener('click', activate);
+      button.addEventListener('keydown', event => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        activate();
       });
+      item.append(button);
     }
 
     function renderIssues({ invalidIds, unfinishedIds, flagged }) {
@@ -1073,16 +1088,14 @@
       for (const id of unfinishedIds) {
         const item = document.createElement('li');
         item.className = 'hint';
-        item.id = `unfinished-${id}`;
-        item.textContent = `${DENOMS.find(denom => denom.id === id).label}: unfinished sum. Add the next number to include this row.`;
-        targetIssue(item, `${id}-${result.rows[id].field ?? 'count'}`);
+        issueControl(item, `unfinished-${id}`,
+          `${DENOMS.find(denom => denom.id === id).label}: unfinished sum. Add the next number to include this row.`,
+          `${id}-${result.rows[id].field ?? 'count'}`);
         list.append(item);
       }
       for (const id of invalidIds) {
         const item = document.createElement('li');
-        item.id = `err-${id}`;
-        item.textContent = result.rows[id].error.text;
-        targetIssue(item, `${id}-${result.rows[id].error.field}`);
+        issueControl(item, `err-${id}`, result.rows[id].error.text, `${id}-${result.rows[id].error.field}`);
         list.append(item);
       }
       for (const { id, text } of flagged) {
