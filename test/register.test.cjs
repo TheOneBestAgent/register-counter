@@ -1046,3 +1046,33 @@ test('a future snapshot version is reported damaged, backed up, and left raw', (
   assert.equal(storage.get('register-counter:state'), future);
   assert.ok(damagedCopies(storage).some(entry => entry.raw === future));
 });
+
+test('New count archives the cleared shift once and it survives a reload', () => {
+  const ui = app(); ui.enter('b20-count', '2'); ui.enter('float', '300');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('total').textContent, '$0.00');
+  const saved = JSON.parse(ui.storage.get('register-counter:history'));
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].cleared, true);
+  assert.equal(saved[0].totalCents, '4000');
+  assert.equal(saved[0].count.rows.b20.count, '2');
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  const label = ui.get('history-list').children[0].children.map(child => child.textContent).join(' ');
+  assert.match(label, /cleared/i);
+  const reloaded = app(ui.storage);
+  assert.equal(reloaded.get('toggle-history').textContent, 'Past shifts (1)');
+  const reloadedLabel = reloaded.get('history-list').children[0].children.map(child => child.textContent).join(' ');
+  assert.match(reloadedLabel, /cleared/i);
+});
+test('New count on an empty count archives nothing and keeps Undo as it was', () => {
+  const ui = app();
+  ui.get('new-count').fire('click');
+  assert.equal(ui.storage.get('register-counter:history'), undefined);
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (0)');
+  ui.enter('b5-count', '1'); ui.get('new-count').fire('click');
+  assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$5.00');
+  assert.equal(ui.get('toast').hidden, true);
+  assert.equal(JSON.parse(ui.storage.get('register-counter:history')).length, 1);
+});

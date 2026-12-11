@@ -325,7 +325,8 @@
           totalCents: entry.totalCents,
           pulledCents: pulledCents === null ? null : entry.pulledCents,
           depositCents: depositCents === null ? null : entry.depositCents,
-          summary: entry.summary
+          summary: entry.summary,
+          cleared: entry.cleared === true
         });
       }
       return clean.slice(-HISTORY_LIMIT);
@@ -1331,6 +1332,11 @@
         firstCount.focus();
         return;
       }
+      // Archive the shift before the in-memory Undo replaces it, so a mis-tap
+      // followed by a reload can still recover it from Past shifts.
+      const archived = persistShift(shiftEntry(true));
+      history = archived.history;
+      renderHistory();
       // A second New count after typing a fresh shift is the next deliberate
       // count action: the old offer gives way to the fresh snapshot.
       if (undoSnapshot) dismissUndo();
@@ -1384,6 +1390,18 @@
       return lines.join('\n');
     }
 
+    function shiftEntry(cleared = false) {
+      return {
+        savedAt: new Date().toISOString(),
+        count: normalizeCount(count),
+        totalCents: String(result.totalCents),
+        pulledCents: result.deposit ? String(result.deposit.pulledCents) : null,
+        depositCents: result.deposit ? String(result.deposit.depositCents) : null,
+        summary: summaryText(),
+        ...(cleared ? { cleared: true } : {})
+      };
+    }
+
     function shiftTime(savedAt) {
       const date = new Date(savedAt);
       return Number.isNaN(date.getTime()) ? savedAt : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
@@ -1401,7 +1419,7 @@
       for (const [index, entry] of history.entries()) {
         const item = document.createElement('li');
         const when = document.createElement('strong');
-        when.textContent = shiftTime(entry.savedAt);
+        when.textContent = entry.cleared ? `Cleared · ${shiftTime(entry.savedAt)}` : shiftTime(entry.savedAt);
         const totals = document.createElement('p');
         totals.textContent = `Total ${formatCents(BigInt(entry.totalCents))} · ${historyDeposit(entry)}`;
         const button = document.createElement('button');
@@ -1464,14 +1482,7 @@
         showText('save-shift-status', blocked);
         return;
       }
-      const entry = {
-        savedAt: new Date().toISOString(),
-        count: normalizeCount(count),
-        totalCents: String(result.totalCents),
-        pulledCents: result.deposit ? String(result.deposit.pulledCents) : null,
-        depositCents: result.deposit ? String(result.deposit.depositCents) : null,
-        summary: summaryText()
-      };
+      const entry = shiftEntry();
       const outcome = persistShift(entry);
       history = outcome.history;
       renderHistory();
