@@ -4,7 +4,7 @@
   "private": true,
   "description": "Single-page cash drawer counter. Open index.html in a browser; no build step.",
   "scripts": {
-    "test": "node --test test/"
+    "test": "node --test test/*.test.cjs"
   },
   "engines": {
     "node": ">=20"
