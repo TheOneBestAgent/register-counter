@@ -50,7 +50,10 @@
   .pulls th:nth-child(2) { width: 24%; }
   .pulls th:nth-child(3) { width: 20%; }
   .pulls { margin: 16px 0; }
-  #copy { margin-top: 16px; }
+  .shift-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+  #history-list { margin: 0; padding-left: 1.2em; }
+  #history-list li { margin-bottom: 12px; }
+  #history-list button { margin-top: 6px; }
   input.flagged { border-color: #b7801c; background: #fff8e6; }
   #errors li { margin-bottom: 6px; }
   #errors li button { margin-left: 8px; min-height: 36px; padding: 4px 10px; }
@@ -144,7 +147,15 @@
         <p class="field-error" id="expected-error" hidden></p>
         <p id="over-short" hidden></p>
       </div>
-      <button type="button" id="copy">Copy summary</button>
+      <div class="shift-actions">
+        <button type="button" id="copy">Copy summary</button>
+        <button type="button" id="save-shift">Save shift</button>
+        <button type="button" id="toggle-history" aria-expanded="false">Past shifts (0)</button>
+      </div>
+      <section class="panel" id="history" aria-labelledby="history-heading" hidden>
+        <h2 id="history-heading">Past shifts</h2>
+        <ul id="history-list"></ul>
+      </section>
     </section>
     <div class="stepper" id="stepper" role="toolbar" aria-label="Adjust count" hidden>
       <span id="stepper-label"></span>
@@ -248,6 +259,42 @@
         if (row.anchor === 'amount') clean.rows[id].anchor = 'amount';
       }
       return clean;
+    }
+
+    const HISTORY_LIMIT = 20;
+
+    function savedCents(value) {
+      return typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : null;
+    }
+
+    function normalizeHistory(value) {
+      if (!Array.isArray(value)) return [];
+      const clean = [];
+      for (const entry of value) {
+        if (!record(entry)) continue;
+        if (typeof entry.savedAt !== 'string' || Number.isNaN(Date.parse(entry.savedAt))) continue;
+        if (typeof entry.summary !== 'string') continue;
+        if (!record(entry.count) || entry.count.v !== 1 || !record(entry.count.rows)) continue;
+        const totalCents = savedCents(entry.totalCents);
+        const pulledCents = entry.pulledCents === null ? null : savedCents(entry.pulledCents);
+        const depositCents = entry.depositCents === null ? null : savedCents(entry.depositCents);
+        if (totalCents === null) continue;
+        if (entry.pulledCents !== null && pulledCents === null) continue;
+        if (entry.depositCents !== null && depositCents === null) continue;
+        clean.push({
+          savedAt: entry.savedAt,
+          count: normalizeCount(entry.count),
+          totalCents: entry.totalCents,
+          pulledCents: pulledCents === null ? null : entry.pulledCents,
+          depositCents: depositCents === null ? null : entry.depositCents,
+          summary: entry.summary
+        });
+      }
+      return clean.slice(-HISTORY_LIMIT);
+    }
+
+    function appendHistory(history, entry, limit = HISTORY_LIMIT) {
+      return [...history, entry].slice(-limit);
     }
 
     function computeRow(denom, row) {
@@ -469,7 +516,7 @@
     }
 
     globalThis.RegisterModel = {
-      DENOMS, SANITY, MAX_COUNT, revisionAction, confirmationKey, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, compute, planDeposit
+      DENOMS, SANITY, MAX_COUNT, HISTORY_LIMIT, revisionAction, confirmationKey, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, normalizeHistory, appendHistory, compute, planDeposit
     };
   })();
 </script>
@@ -477,10 +524,11 @@
   'use strict';
 
   if (supportsBigInt && globalThis.RegisterModel) {
-    const { DENOMS, MAX_COUNT, revisionAction, confirmationKey, emptyCount, normalizeCount, compute, formatCents, parseCount } = RegisterModel;
+    const { DENOMS, MAX_COUNT, revisionAction, confirmationKey, emptyCount, normalizeCount, normalizeHistory, appendHistory, compute, formatCents, parseCount } = RegisterModel;
     const byId = id => document.getElementById(id);
     const stateKey = 'register-counter:state';
     const damagedKey = 'register-counter:state:damaged';
+    const historyKey = 'register-counter:history';
     const countKey = 'register-counter:count';
     const floatKey = 'register-counter:float';
     const plusFloatKey = 'register-counter:expected-plus-float';
@@ -496,9 +544,9 @@
     let expectedPlusFloat = false;
     let result;
     let announceTimer;
-    let undoTimer;
     let undoSnapshot;
     let copyTimer;
+    let history = [];
 
     let loadedRevision = 0;
     let dirty = false;
@@ -547,9 +595,25 @@
       byId('storage-conflict').hidden = true;
     }
 
+    function readHistory() {
+      try { return normalizeHistory(JSON.parse(localStorage.getItem(historyKey))); }
+      catch { return []; }
+    }
+
+    function writeHistory(value) {
+      try {
+        localStorage.setItem(historyKey, JSON.stringify(value));
+        return true;
+      } catch {
+        byId('storage-notice').hidden = false;
+        return false;
+      }
+    }
+
     try { assignSnapshot(readSnapshot()); } catch {
       byId('storage-notice').hidden = false;
     }
+    history = readHistory();
 
     function loadSnapshot(saved) {
       applying = true;
@@ -595,7 +659,12 @@
     });
 
     addEventListener('storage', event => {
-      if (event.key !== null && event.key !== stateKey && ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
+      if (event.key !== null && event.key !== stateKey && event.key !== historyKey && ![countKey, floatKey, plusFloatKey].includes(event.key)) return;
+      if (event.key === historyKey) {
+        history = readHistory();
+        renderHistory();
+        return;
+      }
       try {
         if (event.storageArea && event.storageArea !== localStorage) return;
         // Read current storage rather than a potentially delayed event payload.
@@ -649,11 +718,13 @@
       return cents > 0n ? `Over ${formatCents(cents)}` : `Short ${formatCents(-cents)}`;
     }
 
+    function amountLabel(pulled, target) {
+      const achievable = formatCents(pulled);
+      return pulled === target ? achievable : `${achievable} of ${formatCents(target)} target`;
+    }
+
     function depositLabel(deposit) {
-      const achievable = formatCents(deposit.pulledCents);
-      return deposit.pulledCents === deposit.depositCents
-        ? achievable
-        : `${achievable} of ${formatCents(deposit.depositCents)} target`;
+      return amountLabel(deposit.pulledCents, deposit.depositCents);
     }
 
     function belowFloatMessage(deposit) {
@@ -880,7 +951,6 @@
           input.setAttribute('aria-label', `${label} ${labels[name]}`);
 
           input.addEventListener('input', () => {
-            dismissUndo();
             const row = count.rows[id];
             // Loose typing cannot silently replace an invalid Amount entry.
             // Keep Amount authoritative until it is corrected or cleared.
@@ -927,7 +997,6 @@
       update();
     });
     expectedInput.addEventListener('input', () => {
-      dismissUndo();
       count.expected = expectedInput.value;
       update();
     });
@@ -992,7 +1061,6 @@
       const base = name === 'rolls' || !row.ok ? parsed.value : row.loose;
       const next = base + BigInt(button.dataset.step);
       if (next > MAX_COUNT) return;
-      dismissUndo();
       state[name] = String(next < 0n ? 0n : next);
       if (name !== 'rolls') state.anchor = 'count';
       fields[name].value = state[name];
@@ -1006,7 +1074,6 @@
 
     function dismissUndo() {
       if (!undoSnapshot) return;
-      clearTimeout(undoTimer);
       undoSnapshot = null;
       if (document.activeElement === undoButton) firstCount.focus();
       toast.hidden = true;
@@ -1024,14 +1091,17 @@
 
     byId('new-count').addEventListener('click', () => {
       const hasEntries = count.expected || Object.values(count.rows).some(row => row.count || row.rolls || row.amount);
-      if (undoSnapshot || !hasEntries) {
+      if (!hasEntries) {
+        // Clearing an already empty count loses nothing, so keep any undo offer.
         firstCount.focus();
         return;
       }
+      // A second New count after typing a fresh shift is the next deliberate
+      // count action: the old offer gives way to the fresh snapshot.
+      if (undoSnapshot) dismissUndo();
       undoSnapshot = count;
       toast.hidden = false;
-      replaceCount(emptyCount(), 'Count cleared. Undo available. ');
-      undoTimer = setTimeout(dismissUndo, 5000);
+      replaceCount(emptyCount(), 'Count cleared. Undo available until the next New count. ');
     });
 
     undoButton.addEventListener('click', () => {
@@ -1077,6 +1147,48 @@
       return lines.join('\n');
     }
 
+    function shiftTime(savedAt) {
+      const date = new Date(savedAt);
+      return Number.isNaN(date.getTime()) ? savedAt : date.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+    }
+
+    function historyDeposit(entry) {
+      if (entry.pulledCents === null) return 'Deposit unavailable';
+      if (entry.depositCents === null) return `Deposit ${formatCents(BigInt(entry.pulledCents))}`;
+      return `Deposit ${amountLabel(BigInt(entry.pulledCents), BigInt(entry.depositCents))}`;
+    }
+
+    function renderHistory() {
+      const list = byId('history-list');
+      list.replaceChildren();
+      for (const [index, entry] of history.entries()) {
+        const item = document.createElement('li');
+        const when = document.createElement('strong');
+        when.textContent = shiftTime(entry.savedAt);
+        const totals = document.createElement('p');
+        totals.textContent = `Total ${formatCents(BigInt(entry.totalCents))} · ${historyDeposit(entry)}`;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.dataset.copyHistory = String(index);
+        button.textContent = 'Copy summary';
+        button.addEventListener('click', async () => {
+          const copied = await copyText(entry.summary);
+          button.textContent = copied ? 'Copied' : 'Copy failed';
+          setTimeout(() => { button.textContent = 'Copy summary'; }, 2000);
+        });
+        item.append(when);
+        item.append(totals);
+        item.append(button);
+        list.append(item);
+      }
+      const toggle = byId('toggle-history');
+      toggle.textContent = `Past shifts (${history.length})`;
+      toggle.disabled = history.length === 0;
+      const section = byId('history');
+      if (!history.length) section.hidden = true;
+      toggle.setAttribute('aria-expanded', String(!section.hidden));
+    }
+
     async function copyText(value) {
       try {
         await navigator.clipboard.writeText(value);
@@ -1109,7 +1221,33 @@
       copyTimer = setTimeout(() => { copyButton.textContent = 'Copy summary'; }, 2000);
     });
 
+    const saveShiftButton = byId('save-shift');
+    saveShiftButton.addEventListener('click', () => {
+      const entry = {
+        savedAt: new Date().toISOString(),
+        count: normalizeCount(count),
+        totalCents: String(result.totalCents),
+        pulledCents: result.deposit ? String(result.deposit.pulledCents) : null,
+        depositCents: result.deposit ? String(result.deposit.depositCents) : null,
+        summary: summaryText()
+      };
+      const next = appendHistory(history, entry);
+      const stored = writeHistory(next);
+      // Keep the in-page list usable for this session even if storage refused it.
+      history = normalizeHistory(next);
+      renderHistory();
+      saveShiftButton.textContent = stored ? 'Saved' : 'Save failed';
+      setTimeout(() => { saveShiftButton.textContent = 'Save shift'; }, 2000);
+    });
+
+    byId('toggle-history').addEventListener('click', () => {
+      const section = byId('history');
+      section.hidden = !section.hidden;
+      byId('toggle-history').setAttribute('aria-expanded', String(!section.hidden));
+    });
+
     render();
+    renderHistory();
     byId('counter').hidden = false;
     byId('unsupported').hidden = true;
   }

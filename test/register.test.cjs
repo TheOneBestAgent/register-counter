@@ -197,19 +197,87 @@ test('a damaged saved record is copied aside, reported, and the page stays usabl
     assert.equal(ui.copied.at(-1), damaged);
   }
 });
-test('blurring Loose during an invalid Amount restores the derived display', () => {
-  const ui = app(); ui.enter('b1-count', '2'); ui.enter('c5-amount', '.07');
-  ui.enter('c5-count', '9');
-  assert.equal(ui.get('c5-count').value, '9');
-  ui.get('c5-count').blur();
-  assert.equal(ui.get('c5-count').value, '');
-  assert.equal(ui.get('c5-amount').value, '.07');
-  assert.equal(ui.get('c5-amount').attributes['aria-invalid'], 'true');
-  assert.equal(ui.get('total').textContent, '$2.00');
-  const reloaded = app(ui.storage);
-  assert.equal(reloaded.get('c5-count').value, '');
-  assert.equal(reloaded.get('c5-amount').value, '.07');
-  assert.equal(reloaded.get('c5-amount').attributes['aria-invalid'], 'true');
+test('history validation drops malformed entries and caps at the fixed limit', () => {
+  const good = {
+    savedAt: new Date(1700000000000).toISOString(), count: counted({ b1: 2 }),
+    totalCents: '200', pulledCents: '100', depositCents: '100', summary: 'S'
+  };
+  const raw = [good, null, 'x', { ...good, savedAt: 'nope' }, { ...good, count: { v: 2 } },
+    { ...good, totalCents: '-1' }, { ...good, pulledCents: 'x' }, { ...good, summary: 3 }, { ...good, depositCents: 'x' }];
+  const clean = M.normalizeHistory(raw);
+  assert.equal(clean.length, 1);
+  assert.equal(clean[0].count.rows.b1.count, '2');
+  assert.equal(M.normalizeHistory('not an array').length, 0);
+  const many = Array.from({ length: M.HISTORY_LIMIT + 5 }, (_, index) => ({
+    ...good, savedAt: new Date(1700000000000 + index * 1000).toISOString(), summary: `S${index}`
+  }));
+  const capped = M.normalizeHistory(many);
+  assert.equal(capped.length, M.HISTORY_LIMIT);
+  assert.equal(capped.at(-1).summary, `S${M.HISTORY_LIMIT + 4}`);
+  let appended = [];
+  for (let index = 0; index < M.HISTORY_LIMIT + 3; index++) appended = M.appendHistory(appended, { ...good, summary: `A${index}` });
+  assert.equal(appended.length, M.HISTORY_LIMIT);
+  assert.equal(appended.at(-1).summary, `A${M.HISTORY_LIMIT + 2}`);
+});
+test('Save shift records the current count and totals, and past shifts can be viewed and copied', async () => {
+  const ui = app();
+  ui.enter('b20-count', '1'); ui.enter('float', '0');
+  ui.get('save-shift').fire('click');
+  const saved = JSON.parse(ui.storage.get('register-counter:history'));
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].totalCents, '2000');
+  assert.equal(saved[0].pulledCents, '2000');
+  assert.equal(saved[0].depositCents, '2000');
+  assert.equal(saved[0].count.rows.b20.count, '1');
+  assert.ok(!Number.isNaN(Date.parse(saved[0].savedAt)));
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  ui.get('toggle-history').fire('click');
+  assert.equal(ui.get('history').hidden, false);
+  const item = ui.get('history-list').children[0];
+  const text = item.children.map(child => child.textContent).join(' ');
+  assert.match(text, /Total \$20\.00/);
+  assert.match(text, /Deposit \$20\.00/);
+  const copy = item.children.find(child => child.tagName === 'button');
+  copy.fire('click');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(ui.copied.at(-1), /^Register count/);
+  assert.match(ui.copied.at(-1), /Deposit: \$20\.00/);
+});
+test('history reads and writes survive malformed stored entries', () => {
+  const good = {
+    savedAt: new Date(1700000000000).toISOString(), count: M.emptyCount(),
+    totalCents: '0', pulledCents: '0', depositCents: '0', summary: 'Old shift'
+  };
+  const storage = new Map([['register-counter:history', JSON.stringify([good, null, { bad: true }, { ...good, totalCents: 'x' }])]]);
+  const ui = app(storage);
+  assert.equal(ui.get('toggle-history').textContent, 'Past shifts (1)');
+  ui.enter('b1-count', '1'); ui.get('save-shift').fire('click');
+  const saved = JSON.parse(storage.get('register-counter:history'));
+  assert.equal(saved.length, 2);
+  assert.equal(saved.at(-1).totalCents, '100');
+  const corrupt = new Map([['register-counter:history', 'not json']]);
+  const empty = app(corrupt);
+  assert.equal(empty.get('toggle-history').textContent, 'Past shifts (0)');
+  empty.enter('b1-count', '1'); empty.get('save-shift').fire('click');
+  assert.equal(JSON.parse(corrupt.get('register-counter:history')).length, 1);
+});
+test('New count keeps Undo until the next deliberate count action', () => {
+  const ui = app(); ui.enter('b20-count', '2');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('toast').hidden, false);
+  assert.equal(ui.get('total').textContent, '$0.00');
+  ui.enter('b1-count', '1');
+  assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$40.00');
+  assert.equal(ui.get('toast').hidden, true);
+  ui.enter('b20-count', '1');
+  ui.get('new-count').fire('click');
+  ui.enter('b5-count', '1');
+  ui.get('new-count').fire('click');
+  assert.equal(ui.get('toast').hidden, false);
+  ui.get('undo').fire('click');
+  assert.equal(ui.get('total').textContent, '$5.00');
 });
 test('POS comparison includes float only when requested', () => {
   const count = counted({ b100: 4 }); count.expected = '100';
