@@ -749,8 +749,10 @@
     function writeSettings(value) {
       try {
         localStorage.setItem(settingsKey, JSON.stringify(value));
+        return true;
       } catch {
         byId('storage-notice').hidden = false;
+        return false;
       }
     }
 
@@ -1315,14 +1317,36 @@
     });
     defaultFloatInput.value = settings.defaultFloat;
     showMoneyError(defaultFloatInput, '', '');
-    defaultFloatInput.addEventListener('input', () => {
+    function validateDefaultFloat() {
       const value = defaultFloatInput.value.trim();
       const parsed = value ? parseAmount(value) : { error: 'must be zero or more with up to two decimal places.' };
       showMoneyError(defaultFloatInput, parsed.error, value ? 'Default float' : '');
-      // A bad entry keeps the previous stored default and the live float.
-      if (parsed.error) return;
-      settings = { v: 1, defaultFloat: value };
-      writeSettings(settings);
+      return parsed.error ? null : value;
+    }
+    function commitDefaultFloat() {
+      const value = validateDefaultFloat();
+      if (value === null) return false;
+      if (value === settings.defaultFloat) {
+        defaultFloatInput.value = value;
+        return true;
+      }
+      const next = { v: 1, defaultFloat: value };
+      // The active default only moves after storage confirms the write.
+      if (!writeSettings(next)) {
+        showMoneyError(defaultFloatInput, 'could not be saved.', 'Default float');
+        return false;
+      }
+      settings = next;
+      defaultFloatInput.value = value;
+      showMoneyError(defaultFloatInput, '', '');
+      return true;
+    }
+    defaultFloatInput.addEventListener('input', validateDefaultFloat);
+    defaultFloatInput.addEventListener('change', commitDefaultFloat);
+    defaultFloatInput.addEventListener('keydown', event => {
+      if (event.key !== 'Enter') return;
+      event.preventDefault();
+      commitDefaultFloat();
     });
     plusFloatInput.addEventListener('change', () => {
       expectedPlusFloat = plusFloatInput.checked;

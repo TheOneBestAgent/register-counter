@@ -1210,6 +1210,7 @@ test('changing the saved default leaves the live float, count and snapshot alone
   assert.equal(ui.get('float').value, '300.00');
   ui.get('toast').hidden = true;
   ui.enter('default-float', '250');
+  ui.get('default-float').fire('change');
   assert.equal(ui.get('float').value, '300.00');
   assert.equal(ui.get('total').textContent, '$20.00');
   assert.equal(ui.get('toast').hidden, true);
@@ -1258,8 +1259,10 @@ test('Undo after New count restores the previous float and count', () => {
 test('a malformed default field keeps the previous stored default and storage intact', () => {
   const storage = new Map(); const ui = app(storage);
   ui.enter('default-float', '250');
+  ui.get('default-float').fire('change');
   assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
   ui.enter('default-float', 'not money');
+  ui.get('default-float').fire('change');
   assert.equal(ui.get('default-float').value, 'not money');
   assert.equal(ui.get('default-float-error').hidden, false);
   assert.match(ui.get('default-float-error').textContent, /must be zero or more/);
@@ -1268,6 +1271,7 @@ test('a malformed default field keeps the previous stored default and storage in
   ui.enter('b1-count', '1'); ui.get('new-count').fire('click');
   assert.equal(ui.get('float').value, '250');
   ui.enter('default-float', '0');
+  ui.get('default-float').fire('change');
   assert.equal(ui.get('default-float-error').hidden, true);
   assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '0');
 });
@@ -1435,4 +1439,60 @@ test('error messages are native controls that activate from the keyboard', () =>
   control.fire('keydown', { key: 'Enter' });
   assert.equal(unfinished.document.activeElement, unfinished.get('c25-count'));
   assert.equal(unfinished.get('c25-count').value, '20+');
+});
+
+test('a partially typed invalid default persists nothing', () => {
+  const storage = new Map(); const ui = app(storage);
+  let writes = 0;
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === 'register-counter:settings') writes++;
+    return set(key, value);
+  };
+  ui.enter('default-float', '12');
+  assert.equal(storage.get('register-counter:settings'), undefined);
+  ui.enter('default-float', '12x');
+  assert.equal(ui.get('default-float-error').hidden, false);
+  assert.equal(storage.get('register-counter:settings'), undefined);
+  ui.get('default-float').fire('change');
+  assert.equal(storage.get('register-counter:settings'), undefined);
+  assert.equal(writes, 0);
+  assert.equal(ui.get('default-float-error').hidden, false);
+});
+test('a valid default commits once on change or Enter', () => {
+  const storage = new Map(); const ui = app(storage);
+  let writes = 0;
+  const set = storage.set.bind(storage);
+  storage.set = (key, value) => {
+    if (key === 'register-counter:settings') writes++;
+    return set(key, value);
+  };
+  ui.enter('default-float', '250');
+  assert.equal(storage.get('register-counter:settings'), undefined);
+  ui.get('default-float').fire('change');
+  assert.equal(writes, 1);
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  ui.get('default-float').fire('change');
+  ui.get('default-float').fire('keydown', { key: 'Enter' });
+  assert.equal(writes, 1);
+  ui.enter('b1-count', '1'); ui.get('new-count').fire('click');
+  assert.equal(ui.get('float').value, '250');
+  const entered = app(new Map());
+  entered.enter('default-float', '125');
+  entered.get('default-float').fire('keydown', { key: 'Enter' });
+  assert.equal(JSON.parse(entered.storage.get('register-counter:settings')).defaultFloat, '125');
+});
+test('a failed default write keeps the previous default active and stored', () => {
+  const storage = new Map(); const ui = app(storage);
+  ui.enter('default-float', '250');
+  ui.get('default-float').fire('change');
+  const restore = failNextSet(storage, 'register-counter:settings');
+  ui.enter('default-float', '400');
+  ui.get('default-float').fire('change');
+  restore();
+  assert.equal(JSON.parse(storage.get('register-counter:settings')).defaultFloat, '250');
+  assert.equal(ui.get('default-float-error').hidden, false);
+  assert.match(ui.get('default-float-error').textContent, /could not be saved/i);
+  ui.enter('b1-count', '1'); ui.get('new-count').fire('click');
+  assert.equal(ui.get('float').value, '250');
 });
