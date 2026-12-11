@@ -698,7 +698,8 @@
       try { parsed = JSON.parse(existing); } catch { return [{ at: '', raw: existing }]; }
       if (Array.isArray(parsed)) {
         return parsed.filter(entry => entry && typeof entry === 'object' &&
-          typeof entry.raw === 'string' && (entry.at === undefined || typeof entry.at === 'string'));
+          typeof entry.raw === 'string' && (entry.at === undefined || typeof entry.at === 'string'))
+          .slice(-DAMAGED_LIMIT);
       }
       // Keep a legacy raw backup (or an unusable value) as one entry.
       return [{ at: '', raw: existing }];

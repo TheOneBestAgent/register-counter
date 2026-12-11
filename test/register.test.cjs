@@ -372,6 +372,10 @@ test('recovered records are listed in Past shifts with a preview and copy action
   const reloaded = app(storage);
   assert.equal(reloaded.get('toggle-history').textContent, 'Past shifts (0) · 2 recovered');
   assert.equal(reloaded.get('recovered-list').children.length, 2);
+  const many = new Map([['register-counter:state:damaged', JSON.stringify(
+    Array.from({ length: 12 }, (_, index) => ({ at, raw: `bad-${index}` }))
+  )]]);
+  assert.equal(app(many).get('recovered-list').children.length, 10);
 });
 test('a damaged save appears under Recovered records and a damaged-key change refreshes the list', () => {
   const damaged = '{"v":1,"revision":4,oops';
