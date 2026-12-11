@@ -113,9 +113,9 @@
       <p id="banner-over-short" hidden></p>
     </section>
     <div class="panel warning" id="storage-conflict" role="alert" hidden>
-      <p id="storage-conflict-message">Counts changed in another tab</p>
-      <button type="button" id="load-theirs">Load theirs</button>
-      <button type="button" id="keep-mine">Keep mine</button>
+      <p id="storage-conflict-message">Counts changed in another tab. Choose which count to keep.</p>
+      <button type="button" id="load-theirs">Keep stored count</button>
+      <button type="button" id="keep-mine">Keep this tab's count</button>
     </div>
     <div class="panel warning" id="storage-damaged" role="alert" hidden>
       <p id="storage-damaged-message">The saved count could not be read.</p>
@@ -677,8 +677,11 @@
     }
 
     function updateDamagedBanner() {
-      const reset = damagedResetApplied ? ' The counter was reset to a clean count.' : '';
-      byId('storage-damaged-message').textContent = `The saved count could not be read.${reset}`;
+      const view = damagedResetApplied
+        ? ' The counter was reset to a clean count.'
+        : ' The count on screen has been left untouched.';
+      byId('storage-damaged-message').textContent =
+        `The saved count could not be read. The stored record is unreadable saved data, so no total or float can be shown for it.${view}`;
       byId('storage-damaged-copy').textContent = damagedBackedUp
         ? 'A durable copy of the damaged data was kept in this browser.'
         : 'No durable copy was made. Keep this tab open and copy the damaged text before closing it.';
@@ -885,7 +888,7 @@
         if (requiredRaw !== null && raw !== requiredRaw) {
           // A forced retry may bypass a revision change, never a record that is
           // no longer the one the operator acknowledged.
-          byId('storage-conflict').hidden = false;
+          showRevisionConflict(read);
           if (damagedText !== null) updateDamagedBanner();
           return 'rejected';
         }
@@ -915,7 +918,7 @@
         const hasBaseline = loadedRevision >= 1 && lastWritten !== null;
         const conflict = saved.revision !== loadedRevision || (hasBaseline && raw !== lastWritten);
         if (!force && conflict) {
-          byId('storage-conflict').hidden = false;
+          showRevisionConflict(read);
           return 'rejected';
         }
         const revision = saved.revision + 1;
@@ -956,8 +959,10 @@
         }
         if (readBack !== written) {
           // Another tab wrote over this save. Keep this tab's count and stay
-          // dirty so the cashier can choose Load theirs or Keep mine.
-          byId('storage-conflict').hidden = false;
+          // dirty so the cashier can choose between the two shifts.
+          let storedRead = null;
+          try { storedRead = readSnapshot(); } catch { /* Name what can be read. */ }
+          showRevisionConflict(storedRead);
           return 'rejected';
         }
         loadedRevision = revision;
@@ -1030,7 +1035,7 @@
         }
         if (action === 'conflict' || currentSameRevision || eventSameRevision) {
           if (currentSameRevision || eventSameRevision) dirty = true;
-          byId('storage-conflict').hidden = false;
+          showRevisionConflict(read);
         } else if (action === 'sync') loadSnapshot(read);
       } catch { byId('storage-notice').hidden = false; }
     });
@@ -1089,9 +1094,20 @@
       return `${label}: ${formatCents(totalCents)} total, ${floatLabel} float`;
     }
     function resetConflictBanner() {
-      byId('storage-conflict-message').textContent = 'Counts changed in another tab';
-      byId('keep-mine').textContent = 'Keep mine';
-      byId('load-theirs').textContent = 'Load theirs';
+      byId('storage-conflict-message').textContent = 'Counts changed in another tab. Choose which count to keep.';
+      byId('keep-mine').textContent = 'Keep this tab\'s count';
+      byId('load-theirs').textContent = 'Keep stored count';
+    }
+    function showRevisionConflict(read) {
+      const lines = [candidateLine('This tab\'s count', { count, floatText, expectedPlusFloat })];
+      if (read && !read.damaged) lines.push(candidateLine('Stored count', read.snapshot));
+      else lines.push('Stored count: unreadable, so no total or float can be shown');
+      byId('storage-conflict-message').textContent =
+        `Counts changed in another tab. Choose which count to keep. ${lines.join('. ')}.`;
+      byId('keep-mine').textContent = 'Keep this tab\'s count';
+      byId('load-theirs').textContent = 'Keep stored count';
+      byId('storage-conflict').hidden = false;
+      verificationConflict = null;
     }
     function showVerificationConflict(read) {
       verificationConflict = read;
@@ -1102,8 +1118,10 @@
       try { attempted = pendingAttemptRaw ? JSON.parse(pendingAttemptRaw) : null; } catch { /* Use stored only. */ }
       const lines = [];
       if (attempted) lines.push(candidateLine(attemptLabel, attempted));
-      lines.push(candidateLine('Stored count', read.snapshot));
-      byId('storage-conflict-message').textContent = `Choose which count to keep. ${lines.join('. ')}.`;
+      if (read.damaged) lines.push('Stored count: unreadable, so no total or float can be shown');
+      else lines.push(candidateLine('Stored count', read.snapshot));
+      byId('storage-conflict-message').textContent =
+        `This tab could not verify its last save. Choose which count to keep. ${lines.join('. ')}.`;
       byId('keep-mine').textContent = `Keep ${attemptLabel.toLowerCase()}`;
       byId('load-theirs').textContent = 'Keep stored count';
       byId('keep-mine').disabled = false;
@@ -1793,7 +1811,7 @@
       const cleared = applyShift(
         { count: emptyCount(), floatText: settings.defaultFloat, expectedPlusFloat, clearId: null },
         'Count cleared. Undo available until the next New count. ',
-        'Reset count'
+        'Your reset to a cleared count'
       );
       if (cleared === 'rejected') {
         showText('shift-status', 'The shift was archived, but the count could not be reset. Your count is still here; keep this tab open and try again.');
@@ -1813,7 +1831,7 @@
 
     undoButton.addEventListener('click', () => {
       if (pendingVerification || !undoSnapshot) return;
-      const restored = applyShift({ ...undoSnapshot, clearId: null }, 'Count restored. ', 'Undo count');
+      const restored = applyShift({ ...undoSnapshot, clearId: null }, 'Count restored. ', 'Your undo count');
       if (restored === 'unverified') {
         showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
         return;
@@ -1924,7 +1942,7 @@
         clearId: null
       };
       const previous = { count, floatText, expectedPlusFloat };
-      const restored = applyShift(next, 'Shift restored. Undo available. ', 'Restored count');
+      const restored = applyShift(next, 'Shift restored. Undo available. ', 'Your restored count');
       if (restored === 'unverified') {
         showText('shift-status', 'The save is unverified. Reload this tab to check the register.');
         return;

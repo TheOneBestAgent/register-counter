@@ -1917,9 +1917,9 @@ test('a pending reset names both candidates and applies the attempted reset in f
   storage.set('register-counter:state', snapshotWith({ b20: 2 }, '10'));
   ui.get('verification-retry').fire('click');
   const message = ui.get('storage-conflict-message').textContent;
-  assert.match(message, /Reset count: \$0\.00 total, \$300\.00 float/);
+  assert.match(message, /Your reset to a cleared count: \$0\.00 total, \$300\.00 float/);
   assert.match(message, /Stored count: \$40\.00 total, \$10\.00 float/);
-  assert.equal(ui.get('keep-mine').textContent, 'Keep reset count');
+  assert.equal(ui.get('keep-mine').textContent, 'Keep your reset to a cleared count');
   assert.equal(ui.get('load-theirs').textContent, 'Keep stored count');
   ui.get('keep-mine').fire('click');
   assert.equal(ui.get('verification-pending').hidden, true);
@@ -1969,9 +1969,9 @@ test('a pending Restore names and applies its attempted count with a differing f
   storage.set('register-counter:state', snapshotWith({ b5: 1, b1: 2 }, '10'));
   ui.get('verification-retry').fire('click');
   const message = ui.get('storage-conflict-message').textContent;
-  assert.match(message, /Restored count: \$40\.00 total, \$50\.00 float/);
+  assert.match(message, /Your restored count: \$40\.00 total, \$50\.00 float/);
   assert.match(message, /Stored count: \$7\.00 total, \$10\.00 float/);
-  assert.equal(ui.get('keep-mine').textContent, 'Keep restored count');
+  assert.equal(ui.get('keep-mine').textContent, 'Keep your restored count');
   ui.get('keep-mine').fire('click');
   assert.equal(ui.get('total').textContent, '$40.00');
   assert.equal(ui.get('float').value, '50');
@@ -1981,4 +1981,49 @@ test('a pending Restore names and applies its attempted count with a differing f
   const saved = JSON.parse(storage.get('register-counter:state'));
   assert.equal(saved.floatText, '50');
   assert.equal(saved.count.rows.b20.count, '2');
+});
+
+test('a revision conflict names both shifts and commits the chosen one completely', () => {
+  for (const choice of ['load-theirs', 'keep-mine']) {
+    const storage = new Map(); const a = app(storage); const b = app(storage);
+    a.enter('b20-count', '2'); a.enter('float', '10');
+    a.get('expected-plus-float').checked = true;
+    a.get('expected-plus-float').fire('change');
+    b.enter('b1-count', '1'); b.enter('float', '50');
+    const message = b.get('storage-conflict-message').textContent;
+    assert.match(message, /This tab's count: \$1\.00 total, \$50\.00 float/, choice);
+    assert.match(message, /Stored count: \$40\.00 total, \$10\.00 float/, choice);
+    assert.equal(b.get('keep-mine').textContent, "Keep this tab's count", choice);
+    assert.equal(b.get('load-theirs').textContent, 'Keep stored count', choice);
+    b.get(choice).fire('click');
+    const storedTotal = choice === 'load-theirs' ? '$40.00' : '$1.00';
+    const storedFloat = choice === 'load-theirs' ? '10' : '50';
+    const storedPlus = choice === 'load-theirs';
+    assert.equal(b.get('total').textContent, storedTotal, choice);
+    assert.equal(b.get('float').value, storedFloat, choice);
+    assert.equal(b.get('expected-plus-float').checked, storedPlus, choice);
+    assert.equal(b.get('storage-conflict').hidden, true, choice);
+    const saved = JSON.parse(storage.get('register-counter:state'));
+    assert.equal(saved.floatText, storedFloat, choice);
+    assert.equal(saved.expectedPlusFloat, storedPlus, choice);
+  }
+});
+test('the damaged surface explains the stored record and the current view without numbers', () => {
+  const resetStorage = new Map([['register-counter:state', '{"v":1,"revision":4,oops']]);
+  const reset = app(resetStorage);
+  const resetMessage = reset.get('storage-damaged-message').textContent;
+  assert.match(resetMessage, /could not be read/);
+  assert.match(resetMessage, /unreadable/);
+  assert.match(resetMessage, /no total or float/i);
+  assert.match(resetMessage, /reset to a clean count/);
+  assert.doesNotMatch(resetMessage, /\$/);
+  assert.match(reset.get('storage-damaged-copy').textContent, /durable copy/i);
+
+  const untouchedStorage = new Map(); const untouched = app(untouchedStorage);
+  untouchedStorage.set('register-counter:state', '{"v":1,"revision":4,oops');
+  untouched.enter('b1-count', '11');
+  const untouchedMessage = untouched.get('storage-damaged-message').textContent;
+  assert.match(untouchedMessage, /left untouched/);
+  assert.doesNotMatch(untouchedMessage, /reset to a clean count/);
+  assert.doesNotMatch(untouchedMessage, /\$/);
 });
