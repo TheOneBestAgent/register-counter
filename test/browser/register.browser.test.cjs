@@ -88,6 +88,17 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
       } finally { await context.close(); }
     });
 
+    test('a fine pointer keeps the touch stepper hidden', async () => {
+      const { context, page } = await open(track, { hasTouch: false, isMobile: false });
+      try {
+        assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), false);
+        await page.locator('#c25-count').focus();
+        assert.equal(await page.isVisible('#stepper'), false);
+        await page.locator('#c25-count').fill('4');
+        assert.equal(await page.isVisible('#stepper'), false);
+      } finally { await context.close(); }
+    });
+
     test('Copy summary reaches the clipboard', async () => {
       const { context, page } = await open(track);
       try {
@@ -122,6 +133,31 @@ for (const [name, type] of [['chromium', chromium], ['webkit', webkit]]) {
         await input.pressSequentially('40');
         assert.equal(await input.inputValue(), '40+40');
         assert.equal(await page.textContent('#total'), '$20.00');
+      } finally { await context.close(); }
+    });
+
+    test('Plus replaces a selected operator in a valid sum without running a step', async () => {
+      const { context, page } = await open(track);
+      const errors = [];
+      page.on('pageerror', error => errors.push(error.message));
+      try {
+        const input = page.locator('#c25-count');
+        await input.fill('40+40');
+        await input.focus();
+        await page.evaluate(() => document.getElementById('c25-count').setSelectionRange(2, 3));
+        assert.deepEqual(await page.evaluate(() => {
+          const element = document.getElementById('c25-count');
+          return [element.selectionStart, element.selectionEnd];
+        }), [2, 3]);
+        await page.locator('#stepper-add').click();
+        assert.equal(await input.inputValue(), '40+40');
+        assert.equal(await page.evaluate(() => document.activeElement?.id), 'c25-count');
+        assert.deepEqual(await page.evaluate(() => {
+          const element = document.getElementById('c25-count');
+          return [element.selectionStart, element.selectionEnd];
+        }), [3, 3]);
+        assert.equal(await page.textContent('#total'), '$20.00');
+        assert.deepEqual(errors, []);
       } finally { await context.close(); }
     });
 
