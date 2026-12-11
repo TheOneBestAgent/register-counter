@@ -99,6 +99,7 @@
   <div id="counter" hidden>
     <header><h1>Register Counter</h1><button type="button" id="new-count">New count</button></header>
     <div class="toast" id="toast" hidden>Count cleared. <button type="button" id="undo">Undo</button></div>
+    <p class="hint" id="shift-status" role="status" hidden></p>
     <section class="summary" aria-label="Register totals">
       <p>Cash total</p>
       <strong id="total">$0.00</strong>
@@ -761,8 +762,18 @@
       return a.savedAt === b.savedAt && a.summary === b.summary && a.totalCents === b.totalCents;
     }
 
+    // A cleared entry is the same shift when its normalised count and total
+    // match, even if a retry gives it a new timestamp.
+    function sameArchivedShift(a, b) {
+      return a.cleared === true && b.cleared === true && a.totalCents === b.totalCents &&
+        JSON.stringify(normalizeCount(a.count)) === JSON.stringify(normalizeCount(b.count));
+    }
+
     function persistShift(entry) {
       const fresh = readHistory();
+      if (entry.cleared === true && fresh.some(candidate => sameArchivedShift(candidate, entry))) {
+        return { saved: true, history: fresh };
+      }
       const next = appendHistory(fresh, entry);
       if (!writeHistory(next)) return { saved: false, history: appendHistory(history, entry) };
       let confirmed = readHistory();
@@ -810,7 +821,7 @@
           // no longer the one the operator acknowledged.
           byId('storage-conflict').hidden = false;
           if (damagedText !== null) updateDamagedBanner();
-          return;
+          return false;
         }
         if (damagedPendingRaw !== null) {
           if (raw === damagedPendingRaw) {
@@ -822,7 +833,7 @@
               updateDamagedBanner();
             } catch {
               byId('storage-notice').hidden = false;
-              return;
+              return false;
             }
           } else {
             // The stored record already changed, so this write cannot replace
@@ -839,7 +850,7 @@
         const conflict = saved.revision !== loadedRevision || (hasBaseline && raw !== lastWritten);
         if (!force && conflict) {
           byId('storage-conflict').hidden = false;
-          return;
+          return false;
         }
         const revision = saved.revision + 1;
         if (!Number.isSafeInteger(revision)) throw new Error('Revision limit');
@@ -851,21 +862,23 @@
           // Another tab wrote over this save. Keep this tab's count and stay
           // dirty so the cashier can choose Load theirs or Keep mine.
           byId('storage-conflict').hidden = false;
-          return;
+          return false;
         }
         loadedRevision = revision;
         dirty = false;
         byId('storage-conflict').hidden = true;
         byId('storage-notice').hidden = true;
         if (damagedText !== null) updateDamagedBanner();
+        return true;
       } catch {
         byId('storage-notice').hidden = false;
+        return false;
       }
     }
 
     function save(force = false, requiredRaw = null) {
       dirty = true;
-      writeSnapshot(force, requiredRaw);
+      return writeSnapshot(force, requiredRaw);
     }
 
     addEventListener('beforeunload', event => {
@@ -1402,16 +1415,29 @@
       toast.hidden = true;
     }
 
-    function replaceCount(next, nextFloatText, message) {
-      // End the current edit before syncing the count back to its inputs.
+    function applyShift(next, message) {
+      const previous = { count, floatText, expectedPlusFloat };
+      // End the current edit before syncing the shift back to its inputs.
       if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
-      count = next;
-      floatText = nextFloatText;
+      count = next.count;
+      floatText = next.floatText;
+      expectedPlusFloat = next.expectedPlusFloat;
       floatInput.value = floatText;
-      save();
+      plusFloatInput.checked = expectedPlusFloat;
+      if (!save()) {
+        // Storage still holds the previous shift, so do not pretend it changed.
+        count = previous.count;
+        floatText = previous.floatText;
+        expectedPlusFloat = previous.expectedPlusFloat;
+        floatInput.value = floatText;
+        plusFloatInput.checked = expectedPlusFloat;
+        render();
+        return false;
+      }
       render();
       firstCount.focus();
       announce(message);
+      return true;
     }
 
     byId('new-count').addEventListener('click', () => {
@@ -1421,23 +1447,42 @@
         firstCount.focus();
         return;
       }
-      // Archive the shift before the in-memory Undo replaces it, so a mis-tap
-      // followed by a reload can still recover it from Past shifts.
+      // Only clear after the archive is confirmed. A failed archive keeps the
+      // live shift on screen and leaves the Undo toast alone.
+      const previous = { count, floatText, expectedPlusFloat };
       const archived = persistShift(shiftEntry(true));
+      if (!archived.saved) {
+        history = readHistory();
+        renderHistory();
+        showText('shift-status', 'Nothing was cleared: the shift could not be archived. Keep this tab open and try again.');
+        return;
+      }
       history = archived.history;
       renderHistory();
+      const cleared = applyShift(
+        { count: emptyCount(), floatText: settings.defaultFloat, expectedPlusFloat },
+        'Count cleared. Undo available until the next New count. '
+      );
+      if (!cleared) {
+        showText('shift-status', 'The shift was archived, but the count could not be reset. Your count is still here; keep this tab open and try again.');
+        return;
+      }
       // A second New count after typing a fresh shift is the next deliberate
       // count action: the old offer gives way to the fresh snapshot.
       if (undoSnapshot) dismissUndo();
-      undoSnapshot = { count, floatText };
+      undoSnapshot = previous;
       toast.hidden = false;
-      replaceCount(emptyCount(), settings.defaultFloat, 'Count cleared. Undo available until the next New count. ');
+      showText('shift-status', '');
     });
 
     undoButton.addEventListener('click', () => {
       if (!undoSnapshot) return;
-      replaceCount(undoSnapshot.count, undoSnapshot.floatText, 'Count restored. ');
+      if (!applyShift(undoSnapshot, 'Count restored. ')) {
+        showText('shift-status', 'The count could not be restored. Keep this tab open and try again.');
+        return;
+      }
       dismissUndo();
+      showText('shift-status', '');
     });
 
     function summaryText() {
