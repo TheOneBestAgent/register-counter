@@ -333,7 +333,10 @@ test('Download JSON exports the current shift and its history as one payload', a
 const damageKey = 'register-counter:state:damaged';
 function damagedCopies(storage) {
   const raw = storage.get(damageKey);
-  return raw === undefined ? [] : JSON.parse(raw);
+  if (raw === undefined) return [];
+  const parsed = JSON.parse(raw);
+  if (Array.isArray(parsed)) return parsed;
+  return parsed && parsed.v === 1 && Array.isArray(parsed.copies) ? parsed.copies : [];
 }
 test('a damaged saved record is copied aside, reported, and the page stays usable', async () => {
   for (const damaged of ['{"v":1,"revision":4,oops', '{"v":2}']) {
@@ -383,6 +386,30 @@ test('distinct damaged records are preserved and identical repeats are not dupli
   const copies = damagedCopies(storage);
   assert.deepEqual(copies.map(entry => entry.raw), [first, second]);
   assert.ok(copies.every(entry => typeof entry.at === 'string'));
+});
+test('a legacy [] backup survives as a recovered record and the next backup keeps it', () => {
+  const storage = new Map([['register-counter:state:damaged', '[]']]);
+  const ui = app(storage);
+  assert.equal(ui.get('recovered-list').children.length, 1);
+  assert.equal(ui.get('recovered-list').children[0].children[1].textContent, '[]');
+  storage.set('register-counter:state', '{"v":1,"revision":4,oops');
+  const next = app(storage);
+  const copies = damagedCopies(storage);
+  assert.deepEqual(copies.map(entry => entry.raw), ['[]', '{"v":1,"revision":4,oops']);
+  assert.equal(next.get('recovered-list').children.length, 2);
+  const stored = JSON.parse(storage.get(damageKey));
+  assert.equal(stored.v, 1);
+  assert.ok(Array.isArray(stored.copies));
+});
+test('a marked recovery list keeps valid entries and filters malformed ones', () => {
+  const valid = { at: new Date(1700000000000).toISOString(), raw: '{"v":2}' };
+  const storage = new Map([['register-counter:state:damaged', JSON.stringify({
+    v: 1,
+    copies: [valid, null, { at: 1, raw: 'bad-at' }, { at: '', raw: 7 }, 'not an entry']
+  })]]);
+  const ui = app(storage);
+  assert.equal(ui.get('recovered-list').children.length, 1);
+  assert.equal(ui.get('recovered-list').children[0].children[1].textContent, '{"v":2}');
 });
 test('recovered records are listed in Past shifts with a preview and copy action, and survive reload', async () => {
   const first = '{"v":1,"revision":4,"count":"' + 'x'.repeat(140);

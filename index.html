@@ -710,14 +710,24 @@
 
     // Count, float and POS mode are one atomic localStorage write. Old keys are
     // read only for migration; a new snapshot always takes precedence.
+    function isRecoveryEntry(entry) {
+      return entry !== null && typeof entry === 'object' && !Array.isArray(entry) &&
+        typeof entry.raw === 'string' && (entry.at === undefined || typeof entry.at === 'string');
+    }
+
     function damagedCopiesFrom(existing) {
       if (existing === null) return [];
       let parsed;
       try { parsed = JSON.parse(existing); } catch { return [{ at: '', raw: existing }]; }
-      if (Array.isArray(parsed)) {
-        return parsed.filter(entry => entry && typeof entry === 'object' &&
-          typeof entry.raw === 'string' && (entry.at === undefined || typeof entry.at === 'string'))
-          .slice(-DAMAGED_LIMIT);
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) &&
+          parsed.v === 1 && Array.isArray(parsed.copies)) {
+        return parsed.copies.filter(isRecoveryEntry).slice(-DAMAGED_LIMIT);
+      }
+      // Batch A wrote an unmarked list. Treat a bare array as a list only when
+      // it actually contains a recovery entry; a legacy raw backup can itself
+      // be JSON such as [] or [1,2], and must stay recoverable as one record.
+      if (Array.isArray(parsed) && parsed.some(isRecoveryEntry)) {
+        return parsed.filter(isRecoveryEntry).slice(-DAMAGED_LIMIT);
       }
       // Keep a legacy raw backup (or an unusable value) as one entry.
       return [{ at: '', raw: existing }];
@@ -731,7 +741,7 @@
       const copies = damagedCopiesFrom(localStorage.getItem(damagedKey));
       if (copies.some(entry => entry.raw === raw)) return;
       copies.push({ at: new Date().toISOString(), raw });
-      localStorage.setItem(damagedKey, JSON.stringify(copies.slice(-DAMAGED_LIMIT)));
+      localStorage.setItem(damagedKey, JSON.stringify({ v: 1, copies: copies.slice(-DAMAGED_LIMIT) }));
       // The copy is already durable; a rendering problem must not make the
       // backup look failed and block a later save.
       try { renderHistory(); } catch { /* Keep the stored copy. */ }
