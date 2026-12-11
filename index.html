@@ -194,6 +194,8 @@
     ];
     // One numeric ceiling for loose counts and rolls, regardless of entry path.
     const MAX_COUNT = 999999999999999999999999n;
+    // Starting float for a first-ever load and for any damaged-snapshot fallback.
+    const DEFAULT_FLOAT = '300.00';
     const SANITY = { maxRolls: 40n };
     const largestFirst = [...DENOMS].reverse();
     const integer = new Intl.NumberFormat('en-US');
@@ -557,7 +559,7 @@
     }
 
     globalThis.RegisterModel = {
-      DENOMS, SANITY, MAX_COUNT, HISTORY_LIMIT, revisionAction, confirmationKey, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, isWellFormedCount, migrate, normalizeHistory, appendHistory, compute, planDeposit
+      DENOMS, SANITY, MAX_COUNT, DEFAULT_FLOAT, HISTORY_LIMIT, revisionAction, confirmationKey, parseCount, parseAmount, formatCents, emptyCount, normalizeCount, isWellFormedCount, migrate, normalizeHistory, appendHistory, compute, planDeposit
     };
   })();
 </script>
@@ -565,7 +567,7 @@
   'use strict';
 
   if (supportsBigInt && globalThis.RegisterModel) {
-    const { DENOMS, MAX_COUNT, revisionAction, confirmationKey, emptyCount, normalizeCount, migrate, normalizeHistory, appendHistory, compute, formatCents, parseCount } = RegisterModel;
+    const { DENOMS, MAX_COUNT, DEFAULT_FLOAT, revisionAction, confirmationKey, emptyCount, normalizeCount, migrate, normalizeHistory, appendHistory, compute, formatCents, parseCount } = RegisterModel;
     const byId = id => document.getElementById(id);
     const stateKey = 'register-counter:state';
     const damagedKey = 'register-counter:state:damaged';
@@ -583,7 +585,7 @@
     const rows = [];
     const pullBody = byId('pulls').tBodies[0];
     let count = emptyCount();
-    let floatText = '300.00';
+    let floatText = DEFAULT_FLOAT;
     let expectedPlusFloat = false;
     let result;
     let announceTimer;
@@ -674,7 +676,7 @@
           // save may replace the main key, but this recovery copy stays put.
           recoverDamaged(raw);
           return {
-            snapshot: { revision: 0, count: emptyCount(), floatText: '300.00', expectedPlusFloat: false },
+            snapshot: { revision: 0, count: emptyCount(), floatText: DEFAULT_FLOAT, expectedPlusFloat: false },
             raw, damaged: true
           };
         }
@@ -684,7 +686,7 @@
       try { legacyCount = JSON.parse(localStorage.getItem(countKey)); } catch { /* Empty legacy count. */ }
       return {
         snapshot: { revision: 0, count: normalizeCount(legacyCount),
-          floatText: localStorage.getItem(floatKey) ?? '300.00',
+          floatText: localStorage.getItem(floatKey) ?? DEFAULT_FLOAT,
           expectedPlusFloat: localStorage.getItem(plusFloatKey) === 'true' },
         raw: null, damaged: false
       };

@@ -75,6 +75,7 @@ function app(storage = new Map(), options = {}) {
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     matchMedia: () => ({ matches: true }), setTimeout: () => 1, clearTimeout() {} });
   vm.runInContext(script('model'), context);
+  if (options.defaultFloat !== undefined) context.RegisterModel.DEFAULT_FLOAT = options.defaultFloat;
   vm.runInContext(script('ui'), context);
   return { storage, context, document, copied, event: (type, event) => windowListeners[type]?.(event), storageEvent: (event = { key: "register-counter:state" }) => windowListeners.storage?.(event), get: id => elements.get(id),
     enter(id, value) { const input = elements.get(id); input.focus(); input.value = value; input.fire('input'); },
@@ -1075,4 +1076,16 @@ test('New count on an empty count archives nothing and keeps Undo as it was', ()
   assert.equal(ui.get('total').textContent, '$5.00');
   assert.equal(ui.get('toast').hidden, true);
   assert.equal(JSON.parse(ui.storage.get('register-counter:history')).length, 1);
+});
+
+test('one exported default float feeds every read path', () => {
+  assert.equal(M.DEFAULT_FLOAT, '300.00');
+  assert.doesNotMatch(script('ui'), /300\.00/);
+  assert.equal(app().get('float').value, M.DEFAULT_FLOAT);
+  const damaged = app(new Map([['register-counter:state', '{"v":2}']]), { defaultFloat: '123.45' });
+  assert.equal(damaged.get('float').value, '123.45');
+  const legacy = app(new Map([['register-counter:float', '42.00']]), { defaultFloat: '123.45' });
+  assert.equal(legacy.get('float').value, '42.00');
+  const noFloat = app(new Map(), { defaultFloat: '123.45' });
+  assert.equal(noFloat.get('float').value, '123.45');
 });
